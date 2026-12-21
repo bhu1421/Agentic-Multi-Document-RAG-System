@@ -1,15 +1,21 @@
+"""
+Document, web URL, and GitHub repository loaders.
+"""
+
+import ipaddress
 import os
+import socket
 from pathlib import Path
+from urllib.parse import urlparse
+
 from langchain_community.document_loaders import (
+    CSVLoader,
+    GitLoader,
     PyMuPDFLoader,
     TextLoader,
-    UnstructuredWordDocumentLoader,
-    UnstructuredPowerPointLoader,
-    UnstructuredExcelLoader,
-    CSVLoader,
     WebBaseLoader,
-    GitLoader,
 )
+
 from backend import config
 from backend.logger import get_logger
 
@@ -22,67 +28,84 @@ CLONED_REPOS_DIR = Path(config.CLONED_REPOS_DIR)
 CLONED_REPOS_DIR.mkdir(exist_ok=True)
 
 
-def _attach_user_metadata(docs, user_id: str | None = None):
-    """Attach the current user to loaded documents so retrieval and cleanup stay scoped."""
+def is_safe_public_url(url: str) -> bool:
+    """Validate that *url* uses http(s) and does not point to a private/local IP."""
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return False
+
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+
+    host = parsed.hostname.lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+
+    try:
+        addr_info = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+
+    for _, _, _, _, sockaddr in addr_info:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+
+    return True
+
+
+def _attach_metadata(docs, user_id: str | None = None, origin: str = "local"):
+    """Normalise source label and attach user_id + origin metadata."""
+    uid = user_id or "public"
     for doc in docs:
-        if "source" in doc.metadata:
-            doc.metadata["source"] = os.path.basename(doc.metadata["source"])
-        doc.metadata["user_id"] = user_id or "public"
+        source = doc.metadata.get("source")
+        if source and not str(source).startswith("http"):
+            doc.metadata["source"] = os.path.basename(str(source))
+        doc.metadata["user_id"] = uid
+        doc.metadata.setdefault("origin", origin)
     return docs
 
 
 def load_documents(file_path: str, user_id: str | None = None):
-    """Load a document based on its file extension.
-
-    Supported formats (actively exposed in the UI):
-        .pdf  — PyMuPDF (fast, preserves page numbers)
-        .txt  — Plain text
-        .md   — Markdown (fed to the header-aware chunker)
-
-    Supported formats (available in code, not in the UI file uploader):
-        .docx / .doc  — Unstructured Word loader
-        .pptx / .ppt  — Unstructured PowerPoint loader
-        .xlsx         — Unstructured Excel loader
-        .csv          — CSVLoader (one Document per row)
-    """
+    """Load a local document supported by the UI/requirements (.pdf, .txt, .md, .csv)."""
     ext = os.path.splitext(file_path)[1].lower()
 
     try:
         if ext == ".pdf":
             loader = PyMuPDFLoader(file_path)
-        elif ext == ".txt":
+        elif ext in (".txt", ".md"):
             loader = TextLoader(file_path, encoding="utf-8")
-        elif ext == ".md":
-            loader = TextLoader(file_path, encoding="utf-8")
-        elif ext in (".doc", ".docx"):
-            loader = UnstructuredWordDocumentLoader(file_path, mode="elements", chunking_strategy="by_title")
-        elif ext in (".ppt", ".pptx"):
-            loader = UnstructuredPowerPointLoader(file_path, mode="elements", chunking_strategy="by_title")
-        elif ext == ".xlsx":
-            loader = UnstructuredExcelLoader(file_path)
         elif ext == ".csv":
             loader = CSVLoader(file_path)
         else:
-            logger.warning("[Loader] Skipping unsupported file extension: %s", ext)
+            logger.warning("[Loader] Unsupported file extension: %s", ext)
             return []
 
-        docs = loader.load()
-        docs = _attach_user_metadata(docs, user_id)
-        logger.info("[Loader] Loaded %d document(s) from '%s'", len(docs), os.path.basename(file_path))
+        docs = _attach_metadata(loader.load(), user_id=user_id, origin="local")
+        logger.info("[Loader] Loaded %d doc(s) from '%s'", len(docs), os.path.basename(file_path))
         return docs
-
     except Exception as exc:
         logger.error("[Loader] Error loading '%s': %s", file_path, exc)
         return []
 
 
 def load_web_urls(urls: list[str], user_id: str | None = None):
-    """Load documents from a list of website URLs."""
+    """Load documents from validated public HTTP(S) URLs."""
+    safe_urls = []
+    for url in urls:
+        if is_safe_public_url(url):
+            safe_urls.append(url.strip())
+        else:
+            logger.warning("[Loader] Blocked unsafe or unreachable URL: %s", url)
+
+    if not safe_urls:
+        return []
+
     try:
-        loader = WebBaseLoader(urls)
-        docs = loader.load()
-        docs = _attach_user_metadata(docs, user_id)
-        logger.info("[Loader] Loaded %d page(s) from %d URL(s)", len(docs), len(urls))
+        docs = WebBaseLoader(safe_urls).load()
+        docs = _attach_metadata(docs, user_id=user_id, origin="web")
+        logger.info("[Loader] Loaded %d page(s) from %d URL(s)", len(docs), len(safe_urls))
         return docs
     except Exception as exc:
         logger.error("[Loader] Error loading web URLs: %s", exc)
@@ -90,18 +113,21 @@ def load_web_urls(urls: list[str], user_id: str | None = None):
 
 
 def load_github_repo(repo_url: str, user_id: str | None = None):
-    """Clone a GitHub repo and load its source/markdown files.
-
-    Tries the default 'main' branch first, then falls back to 'master'
-    so the function works with both old and new GitHub repositories.
-    """
+    """Clone a public GitHub repository and load source/markdown files."""
     if not repo_url:
         return []
 
+    parsed = urlparse(repo_url.strip())
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() not in {"github.com", "www.github.com"}:
+        logger.warning("[Loader] Only https://github.com repositories are allowed: %s", repo_url)
+        return []
+
     try:
-        repo_name = repo_url.rstrip("/").split("/")[-1]
+        repo_name = parsed.path.rstrip("/").split("/")[-1]
         if repo_name.endswith(".git"):
             repo_name = repo_name[:-4]
+        if not repo_name:
+            return []
 
         repo_root = CLONED_REPOS_DIR / (user_id or "public")
         repo_root.mkdir(parents=True, exist_ok=True)
@@ -110,25 +136,22 @@ def load_github_repo(repo_url: str, user_id: str | None = None):
         for branch in ("main", "master", "develop"):
             try:
                 loader = GitLoader(
-                    clone_url=repo_url,
+                    clone_url=repo_url.strip(),
                     repo_path=repo_path,
                     branch=branch,
                     file_filter=lambda fp: fp.endswith((".py", ".md", ".txt", ".js", ".ts")),
                 )
-                docs = loader.load()
-                docs = _attach_user_metadata(docs, user_id)
+                docs = _attach_metadata(loader.load(), user_id=user_id, origin="github")
                 logger.info(
                     "[Loader] Cloned '%s' (branch: %s) — %d file(s) loaded.",
                     repo_name, branch, len(docs),
                 )
                 return docs
             except Exception:
-                logger.debug("[Loader] Branch '%s' not found for '%s', trying next.", branch, repo_name)
-                continue
+                logger.debug("[Loader] Branch '%s' unavailable for '%s', trying next.", branch, repo_name)
 
-        logger.warning("[Loader] Could not load repo '%s' on any known branch.", repo_url)
+        logger.warning("[Loader] Could not load repo '%s' on any default branch.", repo_url)
         return []
-
     except Exception as exc:
         logger.error("[Loader] Error loading GitHub repo '%s': %s", repo_url, exc)
         return []

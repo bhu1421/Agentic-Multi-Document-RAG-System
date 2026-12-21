@@ -1,79 +1,61 @@
-import time
+"""
+LangGraph workflow nodes and graph compilation.
+"""
+
 import functools
+import time
 from datetime import datetime
+
+from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
-from langgraph.graph import StateGraph, START, END
-from backend.state import AgentState
+from langgraph.graph import END, START, StateGraph
+
 from backend import config
+from backend.cache import cache_check_node, cache_store_node, route_after_cache
+from backend.guardrail import guardrail_node
 from backend.llm import get_llm
-from backend.vectordb import get_vector_store, get_indexed_sources
-from backend.router import route_query
+from backend.logger import get_logger
 from backend.retrieval import (
     build_retrieval_pipeline,
     expand_to_parent_context,
     get_reranker,
-    should_use_reranker,
     hybrid_retrieve,
+    should_use_reranker,
 )
-from backend.guardrail import guardrail_node
 from backend.rewrite import (
     evaluate_retrieval_node,
     rewrite_query_node,
     route_after_evaluation,
 )
-from backend.cache import (
-    cache_check_node,
-    cache_store_node,
-    route_after_cache,
-)
-from backend.logger import get_logger
+from backend.router import route_query
+from backend.state import AgentState
+from backend.vectordb import get_indexed_sources, get_vector_store
 
 logger = get_logger(__name__)
 
-
-# ──────────────────────────────────────────────
-# Node — Guardrail (imported from guardrail.py)
-# ──────────────────────────────────────────────
-# guardrail_node is imported above
+_INSUFFICIENT_MARKER = "INSUFFICIENT_CONTEXT"
 
 
-def route_after_guardrail(state: AgentState):
-    """Conditional edge: proceed to router only if guardrail passed."""
-    if state.get("guardrail_result") == "blocked":
-        return "__end__"
-    return "router"
+def route_after_guardrail(state: AgentState) -> str:
+    return "__end__" if state.get("guardrail_result") == "blocked" else "router"
 
 
-# ──────────────────────────────────────────────
-# Node — Router
-# ──────────────────────────────────────────────
-def router_node(state: AgentState):
-    """Classify the query to determine the best retrieval strategy.
-
-    Uses LLM structured output (RouterDecision Pydantic model) to return
-    one of: llm_knowledge | web_search | targeted_search | all_docs.
-    """
+def router_node(state: AgentState) -> dict:
+    """Classify the query into llm_knowledge | web_search | targeted_search | all_docs."""
     t = time.time()
-    llm = get_llm()
     indexed_sources = get_indexed_sources(state.get("user_id"))
-    query = state["query"]
-    route = route_query(query, llm, indexed_sources)
-    elapsed = round(time.time() - t, 2)
+    route = route_query(state["query"], get_llm(), indexed_sources)
+    strategy = route["strategy"]
 
     return {
-        "strategy":       route["strategy"],
+        "strategy": strategy,
         "target_sources": route.get("sources", []),
-        "source_type":    route["strategy"] if route["strategy"] in {
-            "llm_knowledge", "targeted_search", "web_search"
-        } else "local",
-        # Accumulate timings: read existing dict, add our entry, return merged dict.
-        # LangGraph replaces keys on merge, so we must preserve prior entries manually.
-        "timings": {**state.get("timings", {}), "router": elapsed},
+        "source_type": strategy if strategy in {"llm_knowledge", "targeted_search", "web_search"} else "local",
+        "timings": {**state.get("timings", {}), "router": round(time.time() - t, 2)},
     }
 
 
-def route_after_router(state: AgentState):
-    """Conditional edge: decide the next node after routing."""
+def route_after_router(state: AgentState) -> str:
     strategy = state.get("strategy")
     if strategy == "llm_knowledge":
         return "generate_answer"
@@ -82,97 +64,77 @@ def route_after_router(state: AgentState):
     return "retriever"
 
 
-# ──────────────────────────────────────────────
-# Node — Retriever (MMR + Hierarchical + Rerank)
-# ──────────────────────────────────────────────
-def retriever_node(state: AgentState):
-    """Execute dense retrieval, hierarchical parent expansion, and optional reranking.
-
-    Pipeline:
-    1. MMR search in Qdrant → top config.TOP_K candidate chunks
-    2. Hierarchical expansion → fetch all siblings of matched parent documents
-    3. Cross-encoder reranking → re-score expanded chunks, keep top config.MAX_RERANKED
-    """
+def retriever_node(state: AgentState) -> dict:
+    """Run hybrid/dense retrieval, parent expansion, and optional cross-encoder reranking."""
     t = time.time()
     store = get_vector_store()
     if not store:
-        logger.info("[Retriever] Database is empty.")
         return {
             "retrieved_docs": [],
+            "reranker_scores": [],
             "source_type": "llm_knowledge",
             "timings": {**state.get("timings", {}), "retriever": round(time.time() - t, 2)},
         }
 
-    query = state["query"]
+    search_query = state.get("search_query") or state["query"]
     target_sources = state.get("target_sources") or None
     source_type = state.get("source_type", "local")
     user_id = state.get("user_id")
 
-    # ── Hybrid search (Dense + BM25 + RRF) or dense-only ─────────────────────
-    t_search = time.time()
     if config.ENABLE_HYBRID_SEARCH:
-        raw_docs = hybrid_retrieve(query, store, target_sources, user_id)
-        logger.debug("[Retriever] Hybrid search returned %d docs in %.1fs", len(raw_docs), time.time() - t_search)
+        raw_docs = hybrid_retrieve(search_query, store, target_sources, user_id)
     else:
-        pipeline = build_retrieval_pipeline(store, target_sources, None)
-        raw_docs = pipeline.invoke(query)
-        logger.debug("[Retriever] Dense-only matched %d docs in %.1fs", len(raw_docs), time.time() - t_search)
+        metadata_filters = {"user_id": user_id} if user_id else None
+        raw_docs = build_retrieval_pipeline(store, target_sources, metadata_filters).invoke(search_query)
 
-    expanded_docs = expand_to_parent_context(raw_docs, store, user_id=state.get("user_id"))
-
+    expanded_docs = expand_to_parent_context(raw_docs, store, user_id=user_id)
     if not expanded_docs:
         return {
             "retrieved_docs": [],
+            "reranker_scores": [],
             "source_type": source_type,
             "timings": {**state.get("timings", {}), "retriever": round(time.time() - t, 2)},
         }
 
-    if not should_use_reranker():
-        top_docs = expanded_docs[:config.MAX_RERANKED]
-        logger.info("[Retriever] Reranker disabled; using top %d docs", len(top_docs))
+    if not should_use_reranker(state.get("enable_reranker")):
+        top_docs = expanded_docs[: config.MAX_RERANKED]
+        logger.info("[Retriever] Reranker off; kept top %d docs", len(top_docs))
         return {
             "retrieved_docs": top_docs,
+            "reranker_scores": [],
             "source_type": source_type,
             "timings": {**state.get("timings", {}), "retriever": round(time.time() - t, 2)},
         }
 
     reranker = get_reranker()
-    pairs = [[query, doc.page_content] for doc in expanded_docs]
-    scores = reranker.score(pairs)
-    scored_docs = sorted(zip(expanded_docs, scores), key=lambda x: x[1], reverse=True)
-    top_docs = [doc for doc, _ in scored_docs[:config.MAX_RERANKED]]
-    logger.info(
-        "[Retriever] Reranked %d expanded chunks → top %d in %.1fs",
-        len(expanded_docs), len(top_docs), time.time() - t,
-    )
+    scores = reranker.score([[search_query, doc.page_content] for doc in expanded_docs])
+    scored = sorted(zip(expanded_docs, scores), key=lambda pair: pair[1], reverse=True)
+    top_pairs = scored[: config.MAX_RERANKED]
+    top_docs = [doc for doc, _ in top_pairs]
+    top_scores = [float(score) for _, score in top_pairs]
 
+    logger.info("[Retriever] Reranked %d → top %d in %.2fs", len(expanded_docs), len(top_docs), time.time() - t)
     return {
         "retrieved_docs": top_docs,
+        "reranker_scores": top_scores,
         "source_type": source_type,
         "timings": {**state.get("timings", {}), "retriever": round(time.time() - t, 2)},
     }
 
 
-# ──────────────────────────────────────────────
-# Node — Web Search (Fallback)
-# ──────────────────────────────────────────────
-def web_search_node(state: AgentState):
-    """Use Tavily to search the web for external or time-sensitive knowledge."""
+def web_search_node(state: AgentState) -> dict:
+    """Fetch external/live search results via Tavily."""
     from langchain_community.tools.tavily_search import TavilySearchResults
-    from langchain_core.documents import Document
 
     t = time.time()
-    query = state["query"]
-    search = TavilySearchResults(max_results=3)
+    source_type = "hybrid_web" if state.get("source_type") != "web_search" else "web"
 
     try:
-        results = search.invoke({"query": query})
-        logger.info("[WebSearch] Fetched results in %.1fs", time.time() - t)
+        results = TavilySearchResults(max_results=3).invoke({"query": state["query"]})
         doc = Document(
             page_content=f"Web Search Results:\n{results}",
             metadata={"source": "tavily_web_search", "origin": "web", "file_type": "web"},
         )
-        source_type = "hybrid_web" if state.get("source_type") != "web_search" else "web"
         return {
             "retrieved_docs": [doc],
             "source_type": source_type,
@@ -181,7 +143,6 @@ def web_search_node(state: AgentState):
         }
     except Exception as exc:
         logger.warning("[WebSearch] Search failed: %s", exc)
-        source_type = "hybrid_web" if state.get("source_type") != "web_search" else "web"
         return {
             "retrieved_docs": [],
             "source_type": source_type,
@@ -190,58 +151,72 @@ def web_search_node(state: AgentState):
         }
 
 
-# ──────────────────────────────────────────────
-# Node — Generate Answer
-# ──────────────────────────────────────────────
-def answer_node(state: AgentState):
-    """Generate the final answer based on retrieved evidence.
+def _stream_chain(chain, inputs: dict, token_queue=None, check_insufficient: bool = False) -> str:
+    """Stream *chain* live into *token_queue* as ``("token", text)`` events.
 
-    Hallucination guard: when using local documents, the prompt instructs the
-    LLM to output exactly 'INSUFFICIENT_CONTEXT' if the retrieved chunks do not
-    contain the answer.  The graph then routes to a web search fallback.
-
-    Token streaming: if state["token_queue"] is set, each streamed token chunk
-    is pushed into the queue so the UI can display it in real-time.
+    When ``check_insufficient`` is True, holds back only the opening characters
+    if they match a prefix of ``INSUFFICIENT_CONTEXT`` so the marker never
+    flashes in the UI before triggering web fallback.
     """
+    chunks: list[str] = []
+    prefix_buffer = ""
+    streaming_open = not check_insufficient
+
+    for chunk in chain.stream(inputs):
+        text = chunk.content if hasattr(chunk, "content") else str(chunk)
+        if not text:
+            continue
+        chunks.append(text)
+
+        if token_queue is None:
+            continue
+        if streaming_open:
+            token_queue.put(("token", text))
+            continue
+
+        prefix_buffer += text
+        stripped = prefix_buffer.lstrip()
+        if not stripped or _INSUFFICIENT_MARKER.startswith(stripped):
+            continue
+        if stripped.startswith(_INSUFFICIENT_MARKER):
+            return "".join(chunks)
+
+        token_queue.put(("token", prefix_buffer))
+        prefix_buffer = ""
+        streaming_open = True
+
+    if token_queue is not None and not streaming_open and prefix_buffer:
+        if not prefix_buffer.lstrip().startswith(_INSUFFICIENT_MARKER):
+            token_queue.put(("token", prefix_buffer))
+
+    return "".join(chunks)
+
+
+def answer_node(state: AgentState) -> dict:
+    """Generate the final answer from retrieved evidence or model knowledge."""
     t = time.time()
     llm = get_llm()
     query = state["query"]
     chat_history = state.get("chat_history", [])
     docs = state.get("retrieved_docs", [])
-    token_queue = state.get("token_queue")  # queue.SimpleQueue | None
+    token_queue = state.get("token_queue")
 
     history_str = (
         "Chat History:\n"
-        + "\n".join([
+        + "\n".join(
             f"{m['role'].capitalize()}: {m['content']}"
-            for m in chat_history[-config.CHAT_HISTORY_WINDOW:]
-        ])
+            for m in chat_history[-config.CHAT_HISTORY_WINDOW :]
+        )
         + "\n\n"
     ) if chat_history else ""
 
-    # ── Helper: stream a chain and push tokens to queue ───────────────────────
-    def _stream_chain(chain, inputs: dict) -> str:
-        """Invoke *chain* in streaming mode, push each text chunk to token_queue,
-        and return the fully-joined answer string."""
-        chunks = []
-        for chunk in chain.stream(inputs):
-            text = chunk.content if hasattr(chunk, "content") else str(chunk)
-            if text:
-                chunks.append(text)
-                if token_queue is not None:
-                    token_queue.put(text)
-        return "".join(chunks)
-
-    # ── No documents retrieved → answer from LLM knowledge ───────────────────
     if not docs:
         current_date = datetime.now().strftime("%B %d, %Y")
-        logger.info("[Answer] No docs — using LLM knowledge.")
         prompt = ChatPromptTemplate.from_messages([
-            ("system", f"You are a friendly AI assistant. Today's date is {current_date}. "
-                       f"Be helpful and concise.\n\n{{history_str}}"),
+            ("system", f"You are a friendly AI assistant. Today's date is {current_date}. Be helpful and concise.\n\n{{history_str}}"),
             ("human", "{input}"),
         ])
-        answer = _stream_chain(prompt | llm, {"input": query, "history_str": history_str})
+        answer = _stream_chain(prompt | llm, {"input": query, "history_str": history_str}, token_queue)
         return {
             "answer": answer,
             "needs_web_search": False,
@@ -249,51 +224,40 @@ def answer_node(state: AgentState):
             "timings": {**state.get("timings", {}), "generate_answer": round(time.time() - t, 2)},
         }
 
-    # ── Build context from retrieved documents ────────────────────────────────
-    context = "\n\n".join([doc.page_content for doc in docs])
+    context = "\n\n".join(doc.page_content for doc in docs)
     if len(context) > config.CONTEXT_MAX_CHARS:
-        context = context[:config.CONTEXT_MAX_CHARS] + "\n...[Context truncated due to length]..."
+        context = context[: config.CONTEXT_MAX_CHARS] + "\n...[Context truncated due to length]..."
 
-    if state.get("source_type") in {"web", "hybrid_web"}:
+    is_web = state.get("source_type") in {"web", "hybrid_web"}
+    if is_web:
         system_prompt = (
-            "You are an expert assistant. The context below contains web search results. "
-            "Use it to answer the user's current or time-sensitive question. "
-            "If the search results do not contain an exact value, say that clearly "
-            "and summarise the most useful available result.\n\n"
-            "{history_str}"
-            "Web context:\n{context}"
+            "You are an expert assistant. Use the web search results below to answer "
+            "the user's current or time-sensitive question clearly.\n\n"
+            "{history_str}Web context:\n{context}"
         )
     else:
         system_prompt = (
-            "You are an expert assistant. The context below was extracted from the user's documents. "
-            "Use this context as the primary source for your answer.\n\n"
-            "CRITICAL: If the context DOES NOT contain the answer, "
-            "output exactly: 'INSUFFICIENT_CONTEXT'\n\n"
-            "{history_str}"
-            "Context:\n{context}"
+            "You are an expert assistant. Use the document context below as your primary source.\n\n"
+            f"CRITICAL: If the context does not contain the answer, output exactly: '{_INSUFFICIENT_MARKER}'\n\n"
+            "{history_str}Context:\n{context}"
         )
 
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
-        ("human", "{input}"),
-    ])
+    prompt = ChatPromptTemplate.from_messages([("system", system_prompt), ("human", "{input}")])
+    answer = _stream_chain(
+        prompt | llm,
+        {"input": query, "history_str": history_str, "context": context},
+        token_queue=token_queue,
+        check_insufficient=not is_web,
+    )
 
-    answer = _stream_chain(prompt | llm, {
-        "input": query,
-        "history_str": history_str,
-        "context": context,
-    })
-
-    # ── Insufficient context guard → trigger web search fallback ──────────────
-    if "INSUFFICIENT_CONTEXT" in answer and state.get("source_type") not in {"web", "hybrid_web"}:
-        logger.info("[Answer] Context insufficient. Triggering web search fallback.")
+    if not is_web and answer.strip().startswith(_INSUFFICIENT_MARKER):
+        logger.info("[Answer] Insufficient context; triggering web search fallback.")
         return {
             "needs_web_search": True,
             "answer": "",
             "timings": {**state.get("timings", {}), "generate_answer": round(time.time() - t, 2)},
         }
 
-    logger.info("[Answer] Generated in %.1fs", time.time() - t)
     return {
         "answer": answer,
         "needs_web_search": False,
@@ -301,73 +265,36 @@ def answer_node(state: AgentState):
     }
 
 
-def route_after_answer(state: AgentState):
-    """Conditional edge: route to web_search ONLY if context was insufficient AND web not yet tried."""
+def route_after_answer(state: AgentState) -> str:
     if state.get("needs_web_search") and not state.get("web_search_attempted", False):
         return "web_search"
     return "cache_store"
 
 
-# ──────────────────────────────────────────────
-# Graph Compilation
-# ──────────────────────────────────────────────
-
-def compile_graph():
-    """Build and compile the LangGraph StateGraph.
-
-    Graph topology:
-        START → cache_check
-        cache_check →(conditional)→ END (hit) | guardrail (miss)
-        guardrail →(conditional)→ END (blocked) | router (pass)
-        router  →(conditional)→ retriever | web_search | generate_answer
-        retriever → evaluate_retrieval
-        evaluate_retrieval →(conditional)→ generate_answer | rewrite_query
-        rewrite_query → retriever
-        web_search → generate_answer
-        generate_answer →(conditional)→ web_search (fallback) | cache_store
-        cache_store → END
-    """
+@functools.lru_cache(maxsize=1)
+def get_compiled_graph():
+    """Build and cache the compiled LangGraph StateGraph (compiled once per process)."""
     builder = StateGraph(AgentState)
 
-    # Register nodes
-    builder.add_node("cache_check",        cache_check_node)
-    builder.add_node("guardrail",          guardrail_node)
-    builder.add_node("router",             router_node)
-    builder.add_node("retriever",          retriever_node)
+    builder.add_node("cache_check", cache_check_node)
+    builder.add_node("guardrail", guardrail_node)
+    builder.add_node("router", router_node)
+    builder.add_node("retriever", retriever_node)
     builder.add_node("evaluate_retrieval", evaluate_retrieval_node)
-    builder.add_node("rewrite_query",      rewrite_query_node)
-    builder.add_node("web_search",         web_search_node)
-    builder.add_node("generate_answer",    answer_node)
-    builder.add_node("cache_store",        cache_store_node)
+    builder.add_node("rewrite_query", rewrite_query_node)
+    builder.add_node("web_search", web_search_node)
+    builder.add_node("generate_answer", answer_node)
+    builder.add_node("cache_store", cache_store_node)
 
-    # Entry edge
     builder.add_edge(START, "cache_check")
-
-    # Cache check: hit → END, miss → guardrail
     builder.add_conditional_edges("cache_check", route_after_cache)
-
-    # Guardrail: blocked → END, pass → router
     builder.add_conditional_edges("guardrail", route_after_guardrail)
-
-    # Routing: after router, choose retriever / web_search / generate_answer
     builder.add_conditional_edges("router", route_after_router)
-
-    # Retrieval flows into evaluation
     builder.add_edge("retriever", "evaluate_retrieval")
-
-    # Evaluation: confident → generate_answer, low → rewrite_query
     builder.add_conditional_edges("evaluate_retrieval", route_after_evaluation)
-
-    # Rewrite always retries the retriever
     builder.add_edge("rewrite_query", "retriever")
-
-    # Web search flows into answer generation
     builder.add_edge("web_search", "generate_answer")
-
-    # After answer: either web-search fallback or cache store
     builder.add_conditional_edges("generate_answer", route_after_answer)
-
-    # Cache store flows to END
     builder.add_edge("cache_store", END)
 
     return builder.compile()

@@ -1,53 +1,49 @@
-from typing import Any, List, TypedDict
+from typing import Any, List, Optional, TypedDict
 from langchain_core.documents import Document
 
 
 class AgentState(TypedDict):
-    """The shared state passed between every node in the LangGraph workflow.
+    """Shared state passed between LangGraph nodes.
 
-    LangGraph calls each node function with a copy of this dict and merges
-    the returned partial dict back into the canonical state.  Every key here
-    must be initialised before the graph is invoked (see rag._build_initial_state).
+    Initialize every key before invoking the graph (see rag._build_initial_state).
     """
-    # ── Input ────────────────────────────────────────────────────────────────
-    query: str
+
+    # ── Input & per-request options ───────────────────────────────────────────
+    query: str                       # Original user question (never overwritten)
+    search_query: str                # Active retrieval query (may be rewritten)
     chat_history: list
     user_id: str
+    enable_reranker: Optional[bool]  # None = auto-detect (env / GPU)
 
     # ── Guardrail ─────────────────────────────────────────────────────────────
-    guardrail_result: str          # "pass" | "blocked"
-    guardrail_reason: str          # reason for blocking (empty if passed)
+    guardrail_result: str            # "pass" | "blocked"
+    guardrail_reason: str
 
     # ── Retrieval ─────────────────────────────────────────────────────────────
     retrieved_docs: List[Document]
+    reranker_scores: List[float]     # Raw cross-encoder scores aligned with retrieved_docs
     target_sources: List[str]
 
     # ── Query Rewriting ───────────────────────────────────────────────────────
-    original_query: str            # preserved original user query
-    rewritten_query: str           # LLM-rewritten query (empty if not rewritten)
-    retrieval_attempts: int        # counter: 0 = first attempt, 1 = retry
-    retrieval_confidence: float    # confidence score from retrieval evaluation
+    rewritten_query: str
+    retrieval_attempts: int
+    retrieval_confidence: Optional[float]  # None when not scored by cross-encoder
 
     # ── Routing / Control ─────────────────────────────────────────────────────
     strategy: str
     source_type: str
     needs_web_search: bool
-    web_search_attempted: bool     # Guard against infinite web-search loop
+    web_search_attempted: bool
 
     # ── Cache ─────────────────────────────────────────────────────────────────
-    cache_hit: bool                # whether answer was served from cache
+    cache_hit: bool
 
     # ── Output ────────────────────────────────────────────────────────────────
     answer: str
 
     # ── Observability ─────────────────────────────────────────────────────────
-    # Each node adds its own entry: {"router": 0.4, "retriever": 1.2, ...}
-    # Nodes must READ the current dict and ADD their key to avoid overwriting
-    # siblings (LangGraph merges returned dicts by replacing keys, not deep-merging).
     timings: dict
 
     # ── Streaming ─────────────────────────────────────────────────────────────
-    # Optional queue.SimpleQueue passed from stream_agentic_response so that
-    # answer_node can push individual token strings into it for real-time display.
-    # None when streaming is not required (e.g. get_agentic_response).
+    # Optional queue.Queue receiving ("token", text) tuples during generation.
     token_queue: Any

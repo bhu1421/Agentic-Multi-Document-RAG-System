@@ -1,51 +1,44 @@
 """
-Redis Cache — optional response caching for the Agentic RAG pipeline.
+Optional Redis response cache for the Agentic RAG pipeline.
 
-Two LangGraph nodes:
-    cache_check_node()   — checks Redis for a cached answer (runs first)
-    cache_store_node()   — stores the answer in Redis (runs last)
-
-Design: fully optional. If redis is not installed or the server is
-unreachable, the system continues working normally — no crashes.
+Safety rules:
+- Cache key includes user_id, corpus_version, recent chat history hash, and normalised query.
+- Web search responses (live/time-sensitive data) are never cached.
+- If Redis is unreachable, retry after a cooldown instead of disabling caching permanently.
 """
 
 import hashlib
 import json
 import time
-import os
 from datetime import datetime
+
 from backend import config
 from backend.logger import get_logger
 
 logger = get_logger(__name__)
 
-
-# ──────────────────────────────────────────────
-# Redis Client (lazy, fault-tolerant)
-# ──────────────────────────────────────────────
-
 _redis_client = None
-_redis_checked = False
+_last_failure_at: float | None = None
+
+_UNCACHEABLE_SOURCE_TYPES = {"web", "hybrid_web"}
 
 
 def get_redis_client():
-    """Return a Redis client, or None if Redis is unavailable.
-
-    Lazy-initialised and cached.  Never raises — returns None on any failure.
-    """
-    global _redis_client, _redis_checked
-
-    if _redis_checked:
-        return _redis_client
-
-    _redis_checked = True
+    """Return a connected Redis client, or None if disabled/unavailable."""
+    global _redis_client, _last_failure_at
 
     if not config.CACHE_ENABLED:
-        logger.info("[Cache] Caching is disabled via config")
+        return None
+
+    if _redis_client is not None:
+        return _redis_client
+
+    if _last_failure_at is not None and (time.time() - _last_failure_at) < config.REDIS_RETRY_COOLDOWN_SECONDS:
         return None
 
     try:
         import redis
+
         client = redis.Redis.from_url(
             config.REDIS_URL,
             decode_responses=True,
@@ -53,155 +46,133 @@ def get_redis_client():
             socket_timeout=2,
         )
         client.ping()
-        logger.info("[Cache] Redis connected: %s", config.REDIS_URL)
         _redis_client = client
+        _last_failure_at = None
+        logger.info("[Cache] Redis connected: %s", config.REDIS_URL)
         return _redis_client
-    except ImportError:
-        logger.warning("[Cache] redis package not installed — caching disabled")
     except Exception as exc:
-        logger.warning("[Cache] Redis unavailable (%s) — caching disabled", exc)
+        _last_failure_at = time.time()
+        logger.warning("[Cache] Redis unavailable (%s) — retrying in %ds", exc, config.REDIS_RETRY_COOLDOWN_SECONDS)
+        return None
 
-    return None
 
-
-def reset_redis_client():
-    """Reset the cached client — useful if Redis becomes available later."""
-    global _redis_client, _redis_checked
+def reset_redis_client() -> None:
+    """Clear the cached Redis client and failure cooldown."""
+    global _redis_client, _last_failure_at
     _redis_client = None
-    _redis_checked = False
+    _last_failure_at = None
 
 
-# ──────────────────────────────────────────────
-# Cache Key
-# ──────────────────────────────────────────────
+def _history_digest(chat_history: list | None) -> str:
+    """Hash the last 4 messages so follow-up questions never collide in cache."""
+    if not chat_history:
+        return "nohist"
+    recent = chat_history[-4:]
+    raw = json.dumps(
+        [{"role": m.get("role", ""), "content": m.get("content", "")} for m in recent],
+        sort_keys=True,
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
-def build_cache_key(user_id: str, query: str) -> str:
-    """Build a deterministic cache key from user_id and normalised query.
 
-    Normalisation: strip, lowercase, collapse whitespace.
-    Key format: rag:cache:<sha256>
-    """
+def build_cache_key(
+    user_id: str,
+    query: str,
+    corpus_version: str = "",
+    chat_history: list | None = None,
+) -> str:
+    """Build a deterministic cache key scoped to user, corpus version, and recent history."""
     normalised = " ".join(query.strip().lower().split())
-    raw = f"{user_id}:{normalised}"
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    return f"rag:cache:{digest}"
+    hist_hash = _history_digest(chat_history)
+    raw = f"{user_id}:{corpus_version}:{hist_hash}:{normalised}"
+    return f"rag:cache:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
 
 
-# ──────────────────────────────────────────────
-# Node — Cache Check (runs at START)
-# ──────────────────────────────────────────────
+def _current_corpus_version() -> str:
+    try:
+        from backend.vectordb import get_corpus_version
+        return get_corpus_version()
+    except Exception:
+        return ""
+
 
 def cache_check_node(state: dict) -> dict:
-    """LangGraph node: check Redis for a cached response.
-
-    Returns cache_hit=True and the cached answer if found,
-    otherwise cache_hit=False to let the pipeline continue.
-    """
+    """LangGraph node: check Redis for a valid cached response."""
     t = time.time()
     client = get_redis_client()
-
     if client is None:
         return {
             "cache_hit": False,
             "timings": {**state.get("timings", {}), "cache_check": round(time.time() - t, 2)},
         }
 
-    user_id = state.get("user_id", "public")
-    query = state.get("query", "")
-    key = build_cache_key(user_id, query)
+    key = build_cache_key(
+        user_id=state.get("user_id", "public"),
+        query=state.get("query", ""),
+        corpus_version=_current_corpus_version(),
+        chat_history=state.get("chat_history"),
+    )
 
     try:
         cached = client.get(key)
         if cached:
             data = json.loads(cached)
-            elapsed = round(time.time() - t, 2)
-            logger.info(
-                "[Cache] HIT — key=%s (cached at %s)",
-                key[:30], data.get("timestamp", "?"),
-            )
+            logger.info("[Cache] HIT key=%s", key[:24])
             return {
                 "cache_hit": True,
                 "answer": data["answer"],
                 "source_type": data.get("source_type", "cached"),
-                "timings": {**state.get("timings", {}), "cache_check": elapsed},
+                "timings": {**state.get("timings", {}), "cache_check": round(time.time() - t, 2)},
             }
     except Exception as exc:
         logger.warning("[Cache] Read failed: %s", exc)
+        reset_redis_client()
 
-    elapsed = round(time.time() - t, 2)
-    logger.info("[Cache] MISS — key=%s (%.2fs)", key[:30], elapsed)
     return {
         "cache_hit": False,
-        "timings": {**state.get("timings", {}), "cache_check": elapsed},
+        "timings": {**state.get("timings", {}), "cache_check": round(time.time() - t, 2)},
     }
 
 
-# ──────────────────────────────────────────────
-# Node — Cache Store (runs at END)
-# ──────────────────────────────────────────────
-
 def cache_store_node(state: dict) -> dict:
-    """LangGraph node: store the generated answer in Redis with TTL.
-
-    Skips caching if:
-    - Redis is unavailable
-    - The answer was itself a cache hit
-    - The answer is empty or a block message
-    """
+    """LangGraph node: store eligible answers in Redis."""
     t = time.time()
     client = get_redis_client()
+    timings = {**state.get("timings", {}), "cache_store": round(time.time() - t, 2)}
 
-    if client is None:
-        return {
-            "timings": {**state.get("timings", {}), "cache_store": round(time.time() - t, 2)},
-        }
+    if client is None or state.get("cache_hit") or state.get("guardrail_result") == "blocked":
+        return {"timings": timings}
 
-    # Don't re-cache a cache hit
-    if state.get("cache_hit", False):
-        return {
-            "timings": {**state.get("timings", {}), "cache_store": round(time.time() - t, 2)},
-        }
-
-    # Don't cache blocked responses
-    if state.get("guardrail_result") == "blocked":
-        return {
-            "timings": {**state.get("timings", {}), "cache_store": round(time.time() - t, 2)},
-        }
+    source_type = state.get("source_type", "")
+    if source_type in _UNCACHEABLE_SOURCE_TYPES:
+        return {"timings": timings}
 
     answer = state.get("answer", "")
     if not answer or answer == "I couldn't generate an answer.":
-        return {
-            "timings": {**state.get("timings", {}), "cache_store": round(time.time() - t, 2)},
-        }
+        return {"timings": timings}
 
-    user_id = state.get("user_id", "public")
-    query = state.get("original_query") or state.get("query", "")
-    key = build_cache_key(user_id, query)
-
+    key = build_cache_key(
+        user_id=state.get("user_id", "public"),
+        query=state.get("query", ""),
+        corpus_version=_current_corpus_version(),
+        chat_history=state.get("chat_history"),
+    )
     payload = json.dumps({
         "answer": answer,
-        "source_type": state.get("source_type", ""),
+        "source_type": source_type,
         "timestamp": datetime.now().isoformat(),
-        "latency": sum(state.get("timings", {}).values()),
     })
 
     try:
         client.setex(key, config.CACHE_TTL_SECONDS, payload)
-        logger.info("[Cache] STORED — key=%s ttl=%ds", key[:30], config.CACHE_TTL_SECONDS)
+        logger.info("[Cache] STORED key=%s ttl=%ds", key[:24], config.CACHE_TTL_SECONDS)
     except Exception as exc:
         logger.warning("[Cache] Write failed: %s", exc)
+        reset_redis_client()
 
-    return {
-        "timings": {**state.get("timings", {}), "cache_store": round(time.time() - t, 2)},
-    }
+    return {"timings": timings}
 
-
-# ──────────────────────────────────────────────
-# Conditional Edge — Route After Cache Check
-# ──────────────────────────────────────────────
 
 def route_after_cache(state: dict) -> str:
-    """If cache hit, go straight to END. Otherwise, continue to guardrail."""
-    if state.get("cache_hit", False):
-        return "__end__"
-    return "guardrail"
+    """Short-circuit straight to END on cache hit."""
+    return "__end__" if state.get("cache_hit") else "guardrail"

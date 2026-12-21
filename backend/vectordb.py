@@ -1,38 +1,48 @@
-import os
+"""
+Qdrant vector store client, payload indexing, source listing, and deletion.
+"""
+
 import functools
+import os
+import threading
+import uuid
+
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_qdrant import Qdrant
+
 from backend import config
 from backend.logger import get_logger
+from backend.utils import get_device
 
 logger = get_logger(__name__)
 
+# Lightweight in-process version token used to invalidate BM25 & Redis caches
+# whenever documents are added, deleted, or cleared.
+_version_lock = threading.Lock()
+_corpus_version: str = uuid.uuid4().hex
 
-def _get_device() -> str:
-    """Auto-detect the best available hardware accelerator."""
-    try:
-        import torch
-        if torch.cuda.is_available():
-            return "cuda"
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            return "mps"
-    except ImportError:
-        pass
-    return "cpu"
+
+def get_corpus_version() -> str:
+    """Return the current corpus version token."""
+    return _corpus_version
+
+
+def bump_corpus_version() -> str:
+    """Advance the corpus version token and clear the cached BM25 index."""
+    global _corpus_version
+    with _version_lock:
+        _corpus_version = uuid.uuid4().hex
+        version = _corpus_version
+
+    from backend.bm25 import clear_bm25_cache
+    clear_bm25_cache()
+    return version
 
 
 @functools.lru_cache(maxsize=1)
 def get_embeddings() -> HuggingFaceEmbeddings:
-    """Load and cache the sentence-transformer embedding model.
-
-    Model choice: all-MiniLM-L6-v2
-    - 384-dimensional dense vectors (config.EMBEDDING_DIM)
-    - Runs entirely on CPU — no GPU or API key required
-    - Fast enough for real-time indexing of documents up to ~500 pages
-    - Used only for candidate retrieval (broad recall); the cross-encoder
-      reranker handles precision in the second stage.
-    """
-    device = _get_device()
+    """Load and cache the sentence-transformer embedding model."""
+    device = get_device()
     logger.info("[Device] %s running on: %s", config.EMBEDDING_MODEL, device.upper())
     return HuggingFaceEmbeddings(
         model_name=config.EMBEDDING_MODEL,
@@ -42,23 +52,15 @@ def get_embeddings() -> HuggingFaceEmbeddings:
 
 @functools.lru_cache(maxsize=1)
 def get_qdrant_client():
-    """Create and cache the local Qdrant client."""
+    """Create and cache the local on-disk Qdrant client."""
     from qdrant_client import QdrantClient
+
     os.makedirs(config.QDRANT_PATH, exist_ok=True)
     return QdrantClient(path=config.QDRANT_PATH)
 
 
 def _ensure_payload_indices(client) -> None:
-    """Create keyword payload indices for fast filtered searches.
-
-    Qdrant performs full collection scans when filters are applied without
-    indices.  Indexing 'metadata.source' and 'metadata.file_type' — the two
-    fields used in every filtered query — converts those scans to O(log n)
-    lookups.
-
-    This is idempotent: Qdrant silently skips index creation if it already
-    exists, so it is safe to call on every startup.
-    """
+    """Ensure keyword payload indices exist for filtered lookups (idempotent)."""
     from qdrant_client.http import models
 
     for field in ("metadata.source", "metadata.file_type", "metadata.parent_id", "metadata.user_id"):
@@ -68,105 +70,132 @@ def _ensure_payload_indices(client) -> None:
                 field_name=field,
                 field_schema=models.PayloadSchemaType.KEYWORD,
             )
-            logger.debug("[Qdrant] Payload index ensured: %s", field)
         except Exception as exc:
-            # Index already exists — this is not an error
-            logger.debug("[Qdrant] Index already exists for '%s': %s", field, exc)
+            logger.debug("[Qdrant] Payload index '%s': %s", field, exc)
 
 
 @functools.lru_cache(maxsize=1)
 def get_vector_store() -> Qdrant:
-    """Get or create the Qdrant vector store, with payload indices."""
+    """Return the cached Qdrant vector store, creating the collection if needed."""
     embeddings = get_embeddings()
     client = get_qdrant_client()
 
     try:
         client.get_collection(config.COLLECTION_NAME)
-        logger.debug("[Qdrant] Collection '%s' found.", config.COLLECTION_NAME)
     except Exception:
-        from qdrant_client.http.models import VectorParams, Distance
+        from qdrant_client.http.models import Distance, VectorParams
+
         client.create_collection(
             collection_name=config.COLLECTION_NAME,
             vectors_config=VectorParams(size=config.EMBEDDING_DIM, distance=Distance.COSINE),
         )
         logger.info(
             "[Qdrant] Collection '%s' created (dim=%d).",
-            config.COLLECTION_NAME, config.EMBEDDING_DIM,
+            config.COLLECTION_NAME,
+            config.EMBEDDING_DIM,
         )
 
     _ensure_payload_indices(client)
     return Qdrant(client=client, collection_name=config.COLLECTION_NAME, embeddings=embeddings)
 
 
-def get_indexed_sources(user_id: str | None = None) -> list:
-    """Retrieve all unique 'source' metadata values from Qdrant."""
+def _user_filter(user_id: str | None):
+    if not user_id:
+        return None
+    from qdrant_client.http import models
+
+    return models.Filter(
+        must=[models.FieldCondition(key="metadata.user_id", match=models.MatchValue(value=user_id))]
+    )
+
+
+def get_indexed_sources(user_id: str | None = None) -> list[str]:
+    """Return sorted unique source names indexed in Qdrant (optionally scoped by user_id)."""
     try:
         client = get_qdrant_client()
         client.get_collection(config.COLLECTION_NAME)
 
-        records, _ = client.scroll(
-            collection_name=config.COLLECTION_NAME,
-            scroll_filter=None,
-            limit=10000,
-            with_payload=True,
-            with_vectors=False,
-        )
-        sources = set()
-        for record in records:
-            metadata = record.payload.get("metadata", {})
-            source = metadata.get("source")
-            if source:
-                clean_source = source if str(source).startswith("http") else os.path.basename(source)
-                if clean_source:
-                    sources.add(clean_source)
-        return sorted(list(sources))
+        scroll_filter = _user_filter(user_id)
+        sources: set[str] = set()
+        offset = None
+
+        while True:
+            records, next_offset = client.scroll(
+                collection_name=config.COLLECTION_NAME,
+                scroll_filter=scroll_filter,
+                limit=1000,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for record in records:
+                source = record.payload.get("metadata", {}).get("source")
+                if source:
+                    clean = str(source) if str(source).startswith("http") else os.path.basename(str(source))
+                    if clean:
+                        sources.add(clean)
+            if next_offset is None:
+                break
+            offset = next_offset
+
+        return sorted(sources)
     except Exception as exc:
         logger.error("[Qdrant] get_indexed_sources failed: %s", exc)
         return []
 
 
-def delete_source(source_name: str) -> bool:
-    """Delete all chunks belonging to a specific source."""
+def delete_source(source_name: str, user_id: str | None = None) -> bool:
+    """Delete all chunks belonging to *source_name* (optionally scoped by user_id)."""
     from qdrant_client.http import models
 
     try:
         client = get_qdrant_client()
         client.get_collection(config.COLLECTION_NAME)
 
-        records, _ = client.scroll(
-            collection_name=config.COLLECTION_NAME,
-            limit=10000,
-            with_payload=True,
-            with_vectors=False,
-        )
+        scroll_filter = _user_filter(user_id)
+        matching_sources: set[str] = set()
+        offset = None
 
-        matching_sources = set()
-        for record in records:
-            metadata = record.payload.get("metadata", {})
-            stored_source = metadata.get("source")
-            if not stored_source:
-                continue
-            stored_source_text = str(stored_source)
-            if stored_source_text == source_name or os.path.basename(stored_source_text) == source_name:
-                matching_sources.add(stored_source_text)
+        while True:
+            records, next_offset = client.scroll(
+                collection_name=config.COLLECTION_NAME,
+                scroll_filter=scroll_filter,
+                limit=1000,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for record in records:
+                stored = record.payload.get("metadata", {}).get("source")
+                if not stored:
+                    continue
+                stored_text = str(stored)
+                if stored_text == source_name or os.path.basename(stored_text) == source_name:
+                    matching_sources.add(stored_text)
+            if next_offset is None:
+                break
+            offset = next_offset
 
         if not matching_sources:
             logger.warning("[Qdrant] No indexed chunks found for source: %s", source_name)
             return False
 
+        must_conditions = [
+            models.Filter(
+                should=[
+                    models.FieldCondition(key="metadata.source", match=models.MatchValue(value=src))
+                    for src in matching_sources
+                ]
+            )
+        ]
+        if user_id:
+            must_conditions.append(
+                models.FieldCondition(key="metadata.user_id", match=models.MatchValue(value=user_id))
+            )
+
         client.delete(
             collection_name=config.COLLECTION_NAME,
-            points_selector=models.FilterSelector(
-                filter=models.Filter(
-                    should=[
-                        models.FieldCondition(
-                            key="metadata.source",
-                            match=models.MatchValue(value=source),
-                        )
-                        for source in matching_sources
-                    ]
-                )
-            ),
+            points_selector=models.FilterSelector(filter=models.Filter(must=must_conditions)),
             wait=True,
         )
 
@@ -174,10 +203,8 @@ def delete_source(source_name: str) -> bool:
         if os.path.isfile(local_file):
             os.remove(local_file)
 
-        logger.info(
-            "[Qdrant] Deleted source '%s' (%d stored source variant(s))",
-            source_name, len(matching_sources),
-        )
+        bump_corpus_version()
+        logger.info("[Qdrant] Deleted source '%s' (%d variant(s))", source_name, len(matching_sources))
         return True
     except Exception as exc:
         logger.error("[Qdrant] delete_source failed for '%s': %s", source_name, exc)
