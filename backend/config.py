@@ -1,8 +1,5 @@
 """
-Central configuration for the Agentic RAG system.
-
-All tunable constants live here. Edit this file to change models, chunking,
-retrieval thresholds, or cache settings without touching pipeline logic.
+Central configuration for the Personal Document & Study Assistant.
 """
 
 import os
@@ -10,54 +7,47 @@ import os
 # ── LLM ───────────────────────────────────────────────────────────────────────
 LLM_MODEL: str = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
 ROUTER_LLM_MODEL: str = os.getenv("ROUTER_LLM_MODEL", LLM_MODEL)
-LLM_TEMPERATURE: float = 0.1                  # Near-deterministic for routing + RAG
-LLM_REQUEST_TIMEOUT: int = 30                 # Seconds before a Groq request times out
-LLM_MAX_RETRIES: int = 2                      # Retry transient network errors
+LLM_TEMPERATURE: float = 0.1
+LLM_REQUEST_TIMEOUT: int = 30
+LLM_MAX_RETRIES: int = 2
 
-# ── Embedding & Reranker ──────────────────────────────────────────────────────
-EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"        # Local bi-encoder (no API key)
-EMBEDDING_DIM: int = 384                         # Must match EMBEDDING_MODEL
-RERANKER_MODEL: str = "BAAI/bge-reranker-large"  # Cross-encoder (GPU recommended)
+# ── Embedding & Lightweight CPU Reranker ──────────────────────────────────────
+EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"                     # 384-dim vectors
+EMBEDDING_DIM: int = 384
+RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # Fast ~80MB CPU cross-encoder
+DEFAULT_ENABLE_RERANKER: bool = True
 
 # ── Chunking ──────────────────────────────────────────────────────────────────
-CHUNK_SIZE: int = 800       # Characters per chunk
-CHUNK_OVERLAP: int = 150    # Overlap across chunk boundaries
+CHUNK_SIZE: int = 800
+CHUNK_OVERLAP: int = 150
 
 # ── Retrieval ─────────────────────────────────────────────────────────────────
-TOP_K: int = 30                  # Candidates from dense MMR search
-FETCH_K: int = 60                # Pool considered by MMR
-MAX_RERANKED: int = 8            # Final chunks passed to the LLM
-MAX_PARENTS: int = 5             # Parent docs expanded in hierarchical retrieval
-MAX_EXPANDED_CHUNKS: int = 50    # Hard cap after parent expansion
-
-# ── Hybrid Search (BM25 + Dense) ──────────────────────────────────────────────
-ENABLE_HYBRID_SEARCH: bool = True
-BM25_TOP_K: int = 30
-RRF_K: int = 60
-RRF_DENSE_WEIGHT: float = 0.7
-RRF_BM25_WEIGHT: float = 0.3
+TOP_K: int = 15                # Candidate chunks queried from Pinecone
+MAX_RERANKED: int = 6          # Final grounded chunks passed to the LLM
+MAX_PARENTS: int = 5           # Max documents/pages expanded around matched chunks
+MAX_EXPANDED_CHUNKS: int = 30  # Cap after neighbor expansion before reranking
+NEIGHBOR_WINDOW: int = 1       # Neighbor chunks fetched on each side of a match
 
 # ── Answer Generation ─────────────────────────────────────────────────────────
 CONTEXT_MAX_CHARS: int = 12_000
-CHAT_HISTORY_WINDOW: int = 10
+CHAT_HISTORY_WINDOW: int = 8
 
-# ── Storage ───────────────────────────────────────────────────────────────────
-QDRANT_PATH: str = "local_qdrant"
-COLLECTION_NAME: str = "rag_collection"
+# ── Pinecone Vector Database ──────────────────────────────────────────────────
+PINECONE_API_KEY: str = os.getenv("PINECONE_API_KEY", "")
+PINECONE_INDEX_NAME: str = os.getenv("PINECONE_INDEX_NAME", "study-assistant")
+PINECONE_CLOUD: str = os.getenv("PINECONE_CLOUD", "aws")
+PINECONE_REGION: str = os.getenv("PINECONE_REGION", "us-east-1")
+PINECONE_NAMESPACE: str = os.getenv("PINECONE_NAMESPACE", "library")
+PINECONE_UPSERT_BATCH_SIZE: int = 100
+
+# ── Local File Staging ────────────────────────────────────────────────────────
 UPLOAD_DIR: str = "uploaded_docs"
-CLONED_REPOS_DIR: str = "cloned_repos"
+SOURCES_MANIFEST_PATH: str = os.path.join(UPLOAD_DIR, ".sources.json")
 MAX_FILE_SIZE_MB: int = 50
 
-# ── Guardrail ─────────────────────────────────────────────────────────────────
+# ── Guardrail (deterministic checks only — zero extra LLM calls) ──────────────
 GUARDRAIL_MAX_QUERY_LENGTH: int = 5000
-GUARDRAIL_ENABLE_LLM_CHECK: bool = True
 
 # ── Query Rewriting ───────────────────────────────────────────────────────────
-RETRIEVAL_CONFIDENCE_THRESHOLD: float = 0.35  # Below this → rewrite + retry
-MAX_RETRIEVAL_ATTEMPTS: int = 1               # Rewrite at most once
-
-# ── Redis Cache ───────────────────────────────────────────────────────────────
-REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379")
-CACHE_TTL_SECONDS: int = 6 * 3600  # 6 hours
-CACHE_ENABLED: bool = os.getenv("CACHE_ENABLED", "true").lower() in {"1", "true", "yes"}
-REDIS_RETRY_COOLDOWN_SECONDS: int = 60  # Retry Redis after a transient outage
+RETRIEVAL_CONFIDENCE_THRESHOLD: float = 0.35
+MAX_RETRIEVAL_ATTEMPTS: int = 1

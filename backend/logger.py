@@ -1,7 +1,7 @@
 """
-Centralised logging configuration for the Agentic RAG backend.
+Shared logging setup for the Study Assistant backend.
 
-Usage in any module:
+Usage:
     from backend.logger import get_logger
     logger = get_logger(__name__)
     logger.info("...")

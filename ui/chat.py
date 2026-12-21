@@ -4,47 +4,42 @@ import uuid
 import streamlit as st
 
 from backend.logger import get_logger
+from backend.observability import is_tracing_enabled, submit_feedback
 from backend.rag import NODE_LABELS
-from backend.utils import has_qdrant_data
+from backend.utils import has_indexed_data
 
 logger = get_logger(__name__)
 
 BADGE_MAP = {
-    "llm_knowledge": ("🧠 LLM Knowledge", "badge-llm"),
-    "targeted_search": ("🎯 Targeted Search", "badge-target"),
-    "local": ("📂 All Documents", "badge-docs"),
-    "web": ("🌐 Web Search", "badge-web"),
-    "hybrid_web": ("🌐 Web + Documents", "badge-web"),
-    "cached": ("⚡ Cached", "badge-llm"),
-    "guardrail": ("🛡️ Blocked", "badge-web"),
+    "local": ("📂 Your Documents", "badge-docs"),
+    "targeted_search": ("🎯 Specific Document", "badge-single"),
+    "general_knowledge": ("💡 General Knowledge (not from docs)", "badge-general"),
+    "guardrail": ("🛡️ Blocked", "badge-warn"),
 }
 
 _NODE_DISPLAY_NAMES = {
-    "cache_check": "Cache",
     "guardrail": "Guardrail",
+    "contextualize": "Context",
     "router": "Router",
-    "retriever": "Retriever",
-    "evaluate_retrieval": "Eval",
+    "retriever": "Retrieve+Rerank",
+    "evaluate_retrieval": "Score",
     "rewrite_query": "Rewrite",
-    "web_search": "Web Search",
     "generate_answer": "LLM",
-    "cache_store": "Cache Store",
 }
 
 
 def _badge_class(badge_text: str) -> str:
     lower = badge_text.lower()
-    if "llm" in lower or "cached" in lower:
-        return "badge-llm"
-    if "targeted" in lower:
-        return "badge-target"
-    if "web" in lower or "blocked" in lower:
-        return "badge-web"
+    if "general" in lower:
+        return "badge-general"
+    if "specific" in lower:
+        return "badge-single"
+    if "blocked" in lower:
+        return "badge-warn"
     return "badge-docs"
 
 
 def _render_confidence_badge(confidence: float | None, source_type: str) -> None:
-    """Render confidence bar only when calibrated by the cross-encoder."""
     if confidence is None or source_type not in {"local", "targeted_search"}:
         return
 
@@ -74,31 +69,57 @@ def _render_latency(timings: dict, total: float) -> None:
     parts = [
         f"{_NODE_DISPLAY_NAMES.get(node, node)} **{t}s**"
         for node, t in timings.items()
-        if node in _NODE_DISPLAY_NAMES
+        if node in _NODE_DISPLAY_NAMES and t > 0
     ]
     if parts:
         st.caption(f"⏱️ {total:.1f}s total  ·  " + "  ·  ".join(parts))
 
 
-def _render_followup_chips(followups: list[str], key_prefix: str) -> None:
-    if not followups:
+def _render_feedback_controls(msg: dict, msg_idx: int) -> None:
+    run_id = msg.get("run_id")
+    if not run_id or not is_tracing_enabled() or msg.get("source_type") == "guardrail":
         return
-    st.markdown('<div class="followup-header">💡 You might also ask</div>', unsafe_allow_html=True)
-    cols = st.columns(len(followups))
-    for i, (col, question) in enumerate(zip(cols, followups)):
-        with col:
-            if st.button(question, key=f"{key_prefix}_fu_{i}", use_container_width=True):
-                st.session_state.pending_followup = question
-                st.rerun()
+
+    existing = msg.get("feedback")
+    if existing is not None:
+        st.caption("👍 Feedback sent to LangSmith" if existing == 1.0 else "👎 Feedback sent to LangSmith")
+        return
+
+    col_up, col_down, _ = st.columns([1, 1, 10])
+    if col_up.button("👍", key=f"fb_up_{msg_idx}", help="Helpful answer (log to LangSmith)"):
+        if submit_feedback(run_id, score=1.0):
+            msg["feedback"] = 1.0
+            st.rerun()
+        st.caption("⚠️ Could not send feedback to LangSmith.")
+    if col_down.button("👎", key=f"fb_down_{msg_idx}", help="Inaccurate or missing citation (log to LangSmith)"):
+        if submit_feedback(run_id, score=0.0):
+            msg["feedback"] = 0.0
+            st.rerun()
+        st.caption("⚠️ Could not send feedback to LangSmith.")
+
+
+def _render_sources(docs: list) -> None:
+    if not docs:
+        return
+    with st.expander(f"📋 Cited Passages ({len(docs)})"):
+        for i, doc in enumerate(docs):
+            src = os.path.basename(str(doc.metadata.get("source", "Unknown")))
+            page = doc.metadata.get("page")
+            page_label = f" · p.{page + 1}" if isinstance(page, int) else ""
+            section = f" · §{doc.metadata['section']}" if doc.metadata.get("section") else ""
+            st.caption(f"**[{src}{', p.' + str(page + 1) if isinstance(page, int) else ''}]**{page_label}{section}")
+            st.text(doc.page_content[:350] + ("..." if len(doc.page_content) > 350 else ""))
+            if i < len(docs) - 1:
+                st.markdown("---")
 
 
 def render_chat_interface() -> None:
-    """Render the main chat interface with live token streaming."""
-    st.markdown('<h1 class="main-title">Chat with your Sources</h1>', unsafe_allow_html=True)
+    """Render the study assistant chat interface with live token streaming."""
+    st.markdown('<h1 class="main-title">Personal Document &amp; Study Assistant</h1>', unsafe_allow_html=True)
     subtitle = (
-        '<p class="main-subtitle">🟢 Sources indexed — ask anything about your documents</p>'
-        if has_qdrant_data()
-        else '<p class="main-subtitle">💡 Upload sources in the sidebar, or just chat — I\'ll use my own knowledge</p>'
+        '<p class="main-subtitle">🟢 Library ready — every document answer includes inline page citations</p>'
+        if has_indexed_data()
+        else '<p class="main-subtitle">📥 Upload PDFs, notes, or Markdown files in the sidebar to begin</p>'
     )
     st.markdown(subtitle, unsafe_allow_html=True)
 
@@ -113,16 +134,16 @@ def render_chat_interface() -> None:
         if not st.session_state.messages:
             st.markdown(
                 """
-                <div style="text-align: center; padding: 80px 20px; color: #64748b;">
-                    <div style="font-size: 3rem; margin-bottom: 16px;">🧠</div>
-                    <div style="font-size: 1.1rem; font-weight: 500; color: #94a3b8; margin-bottom: 8px;">
-                        Agentic RAG Assistant
+                <div style="text-align: center; padding: 72px 20px; color: #64748b;">
+                    <div style="font-size: 3rem; margin-bottom: 16px;">📚</div>
+                    <div style="font-size: 1.1rem; font-weight: 500; color: #94a3b8; margin-bottom: 10px;">
+                        Study Smarter With Verified Citations
                     </div>
-                    <div style="font-size: 0.85rem; max-width: 400px; margin: 0 auto; line-height: 1.6;">
-                        Ask me anything — I'll intelligently route your query to the right source.<br>
-                        <span style="color: #6366f1;">Documents</span> ·
-                        <span style="color: #a78bfa;">LLM Knowledge</span> ·
-                        <span style="color: #fbbf24;">Web Search</span>
+                    <div style="font-size: 0.85rem; max-width: 440px; margin: 0 auto; line-height: 1.7;">
+                        Ask follow-up questions naturally — every claim cites its exact file and page.<br>
+                        <span style="color: #60a5fa;">“Summarize key takeaways from my PDF”</span><br>
+                        <span style="color: #4ade80;">“Quiz me on chapter 2 of my study guide”</span><br>
+                        <span style="color: #a78bfa;">“Compare two sections across my notes”</span>
                     </div>
                 </div>
                 """,
@@ -142,28 +163,25 @@ def render_chat_interface() -> None:
                     _render_confidence_badge(msg.get("retrieval_confidence"), msg.get("source_type", ""))
                     if msg.get("timings"):
                         _render_latency(msg["timings"], msg.get("elapsed", 0))
-                    if msg.get("followups"):
-                        _render_followup_chips(msg["followups"], key_prefix=f"hist_{idx}")
+                    _render_sources(msg.get("context", []))
+                    _render_feedback_controls(msg, idx)
 
-    chat_input = st.chat_input("Ask a question across all your documents...")
-    prompt_to_run = st.session_state.pop("pending_followup", None) or chat_input
-
-    if prompt_to_run:
-        st.session_state.messages.append({"role": "user", "content": prompt_to_run})
+    prompt = st.chat_input("Ask a question about your uploaded documents...")
+    if prompt:
+        st.session_state.messages.append({"role": "user", "content": prompt})
         with chat_container:
             with st.chat_message("user"):
-                st.markdown(prompt_to_run)
+                st.markdown(prompt)
             with st.chat_message("assistant"):
-                _handle_query(prompt_to_run)
+                _handle_query(prompt)
 
 
 def _handle_query(prompt: str) -> None:
-    """Stream pipeline progress and tokens live into the chat UI."""
-    from backend.rag import generate_followup_questions, stream_agentic_response
+    from backend.rag import stream_answer
 
     chat_history = st.session_state.messages[:-1]
     session_id = st.session_state.session_id
-    enable_reranker = st.session_state.get("enable_reranker", False)
+    enable_reranker = st.session_state.get("enable_reranker", None)
 
     answer = ""
     meta = {}
@@ -173,7 +191,7 @@ def _handle_query(prompt: str) -> None:
 
     with st.status("🔍 Thinking...", expanded=True) as status:
         try:
-            for event_type, data in stream_agentic_response(
+            for event_type, data in stream_answer(
                 query=prompt,
                 chat_history=chat_history,
                 session_id=session_id,
@@ -186,11 +204,7 @@ def _handle_query(prompt: str) -> None:
                     answer_placeholder.markdown(streaming_text + " ▌")
                 elif event_type == "answer":
                     answer = data
-                    if answer:
-                        answer_placeholder.markdown(answer)
-                    else:
-                        streaming_text = ""
-                        answer_placeholder.empty()
+                    answer_placeholder.markdown(answer)
                 elif event_type == "meta":
                     meta = data
                 elif event_type == "error":
@@ -210,13 +224,11 @@ def _handle_query(prompt: str) -> None:
             had_error = True
 
     if had_error or not answer:
-        if not had_error:
-            st.warning("Upload sources or ask a general question.")
         st.session_state.messages.append({"role": "assistant", "content": answer or "No response."})
         return
 
-    source_type = meta.get("source_type", "")
-    badge_text, badge_class = BADGE_MAP.get(source_type, ("📂 Documents", "badge-docs"))
+    source_type = meta.get("source_type", "local")
+    badge_text, badge_class = BADGE_MAP.get(source_type, ("📂 Your Documents", "badge-docs"))
     st.markdown(
         f'<span class="source-badge {badge_class}">{badge_text}</span>',
         unsafe_allow_html=True,
@@ -230,35 +242,19 @@ def _handle_query(prompt: str) -> None:
     _render_latency(timings, elapsed)
 
     docs = meta.get("docs", [])
-    if docs:
-        with st.expander("📋 Sources & Metadata"):
-            for i, doc in enumerate(docs):
-                src = doc.metadata.get("source", "Unknown")
-                ftype = doc.metadata.get("file_type", "unknown")
-                origin = doc.metadata.get("origin", "local")
-                icon = "🌐" if origin == "web" else "📄"
-                st.caption(f"**Source {i + 1}** · {icon} `{ftype}` · {os.path.basename(str(src))}")
-                st.text(doc.page_content[:300] + ("..." if len(doc.page_content) > 300 else ""))
-                if i < len(docs) - 1:
-                    st.markdown("---")
+    _render_sources(docs)
 
-    should_suggest_followups = (
-        source_type != "guardrail"
-        and len(prompt.strip()) > 15
-        and not (source_type == "web" and not docs)
-    )
-    followups = generate_followup_questions(prompt, answer) if should_suggest_followups else []
     msg_idx = len(st.session_state.messages)
-    _render_followup_chips(followups, key_prefix=f"new_{msg_idx}")
-
-    st.session_state.messages.append({
+    assistant_msg = {
         "role": "assistant",
         "content": answer,
+        "run_id": meta.get("run_id"),
         "source_badge": badge_text,
         "source_type": source_type,
         "context": docs,
         "timings": timings,
         "elapsed": elapsed,
         "retrieval_confidence": confidence,
-        "followups": followups,
-    })
+    }
+    st.session_state.messages.append(assistant_msg)
+    _render_feedback_controls(assistant_msg, msg_idx)

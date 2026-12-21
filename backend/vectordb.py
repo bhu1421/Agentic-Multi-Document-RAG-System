@@ -1,46 +1,39 @@
 """
-Qdrant vector store client, payload indexing, source listing, and deletion.
+Pinecone serverless vector database client, indexing, querying, and deletion.
+
+Uses the official ``pinecone`` SDK directly (no ``langchain-pinecone`` wrapper)
+to stay simple and avoid dependency conflicts with ``langchain==0.2.0``.
 """
 
 import functools
+import json
 import os
-import threading
-import uuid
+from pathlib import Path
 
-from langchain_qdrant import Qdrant
+from dotenv import load_dotenv
+from langchain_core.documents import Document
 
 from backend import config
 from backend.logger import get_logger
 from backend.utils import get_device
 
+load_dotenv()
+
 logger = get_logger(__name__)
 
-# Lightweight in-process version token used to invalidate BM25 & Redis caches
-# whenever documents are added, deleted, or cleared.
-_version_lock = threading.Lock()
-_corpus_version: str = uuid.uuid4().hex
+
+def _api_key() -> str:
+    return os.getenv("PINECONE_API_KEY", config.PINECONE_API_KEY)
 
 
-def get_corpus_version() -> str:
-    """Return the current corpus version token."""
-    return _corpus_version
-
-
-def bump_corpus_version() -> str:
-    """Advance the corpus version token and clear the cached BM25 index."""
-    global _corpus_version
-    with _version_lock:
-        _corpus_version = uuid.uuid4().hex
-        version = _corpus_version
-
-    from backend.bm25 import clear_bm25_cache
-    clear_bm25_cache()
-    return version
+def is_pinecone_configured() -> bool:
+    """Return True when PINECONE_API_KEY is set."""
+    return bool(_api_key())
 
 
 @functools.lru_cache(maxsize=1)
 def get_embeddings():
-    """Load and cache the sentence-transformer embedding model."""
+    """Load and cache the local sentence-transformer embedding model."""
     from langchain_huggingface import HuggingFaceEmbeddings
 
     device = get_device()
@@ -52,187 +45,206 @@ def get_embeddings():
 
 
 @functools.lru_cache(maxsize=1)
-def get_qdrant_client():
-    """Create and cache the local on-disk Qdrant client."""
-    from qdrant_client import QdrantClient
+def get_pinecone_client():
+    """Create and cache the Pinecone SDK client."""
+    from pinecone import Pinecone
 
-    os.makedirs(config.QDRANT_PATH, exist_ok=True)
-    return QdrantClient(path=config.QDRANT_PATH)
-
-
-def _ensure_payload_indices(client) -> None:
-    """Ensure keyword payload indices exist for filtered lookups (idempotent)."""
-    from qdrant_client.http import models
-
-    for field in ("metadata.source", "metadata.file_type", "metadata.parent_id", "metadata.user_id"):
-        try:
-            client.create_payload_index(
-                collection_name=config.COLLECTION_NAME,
-                field_name=field,
-                field_schema=models.PayloadSchemaType.KEYWORD,
-            )
-        except Exception as exc:
-            logger.debug("[Qdrant] Payload index '%s': %s", field, exc)
+    api_key = _api_key()
+    if not api_key:
+        raise ValueError("PINECONE_API_KEY is not set. Add it to your .env file.")
+    return Pinecone(api_key=api_key)
 
 
 @functools.lru_cache(maxsize=1)
-def get_vector_store() -> Qdrant:
-    """Return the cached Qdrant vector store, creating the collection if needed."""
-    embeddings = get_embeddings()
-    client = get_qdrant_client()
+def get_pinecone_index():
+    """Return the Pinecone Index, creating a serverless index if it does not exist."""
+    from pinecone import ServerlessSpec
 
-    try:
-        info = client.get_collection(config.COLLECTION_NAME)
-        existing_vectors = info.config.params.vectors
-        existing_dim = getattr(existing_vectors, "size", None)
+    pc = get_pinecone_client()
+    index_name = os.getenv("PINECONE_INDEX_NAME", config.PINECONE_INDEX_NAME)
+    existing = {idx.name for idx in pc.list_indexes()}
+
+    if index_name not in existing:
+        cloud = os.getenv("PINECONE_CLOUD", config.PINECONE_CLOUD)
+        region = os.getenv("PINECONE_REGION", config.PINECONE_REGION)
+        logger.info("[Pinecone] Creating serverless index '%s' (dim=%d, %s/%s)...", index_name, config.EMBEDDING_DIM, cloud, region)
+        pc.create_index(
+            name=index_name,
+            dimension=config.EMBEDDING_DIM,
+            metric="cosine",
+            spec=ServerlessSpec(cloud=cloud, region=region),
+        )
+    else:
+        desc = pc.describe_index(index_name)
+        existing_dim = getattr(desc, "dimension", None)
         if existing_dim is not None and existing_dim != config.EMBEDDING_DIM:
             raise ValueError(
-                f"Qdrant collection '{config.COLLECTION_NAME}' has vector dim {existing_dim}, "
-                f"but config.EMBEDDING_DIM is {config.EMBEDDING_DIM}. Clear the database to rebuild."
+                f"Pinecone index '{index_name}' has dimension {existing_dim}, "
+                f"but config.EMBEDDING_DIM is {config.EMBEDDING_DIM}."
             )
-    except ValueError:
-        raise
-    except Exception:
-        from qdrant_client.http.models import Distance, VectorParams
 
-        client.create_collection(
-            collection_name=config.COLLECTION_NAME,
-            vectors_config=VectorParams(size=config.EMBEDDING_DIM, distance=Distance.COSINE),
-        )
-        logger.info(
-            "[Qdrant] Collection '%s' created (dim=%d).",
-            config.COLLECTION_NAME,
-            config.EMBEDDING_DIM,
-        )
-
-    _ensure_payload_indices(client)
-    return Qdrant(client=client, collection_name=config.COLLECTION_NAME, embeddings=embeddings)
+    return pc.Index(index_name)
 
 
-def _user_filter(user_id: str | None):
-    if not user_id:
-        return None
-    from qdrant_client.http import models
-
-    return models.Filter(
-        must=[models.FieldCondition(key="metadata.user_id", match=models.MatchValue(value=user_id))]
-    )
+def _namespace() -> str:
+    return os.getenv("PINECONE_NAMESPACE", config.PINECONE_NAMESPACE)
 
 
-def get_indexed_sources(user_id: str | None = None) -> list[str]:
-    """Return sorted unique source names indexed in Qdrant (optionally scoped by user_id)."""
+def _clean_metadata(chunk: Document) -> dict:
+    """Build Pinecone-safe metadata (Pinecone rejects ``None`` values)."""
+    meta = {
+        "text": chunk.page_content,
+        "chunk_id": str(chunk.metadata.get("chunk_id", "")),
+        "chunk_index": int(chunk.metadata.get("chunk_index", 0)),
+        "parent_id": str(chunk.metadata.get("parent_id", "")),
+        "source": os.path.basename(str(chunk.metadata.get("source", "unknown"))),
+        "file_type": str(chunk.metadata.get("file_type", "unknown")),
+    }
+    page = chunk.metadata.get("page")
+    if isinstance(page, int):
+        meta["page"] = page
+    section = chunk.metadata.get("section")
+    if section:
+        meta["section"] = str(section)
+    return meta
+
+
+def _record_to_document(record_id: str, metadata: dict) -> Document:
+    """Convert a Pinecone match/fetched record back into a LangChain Document."""
+    text = metadata.get("text", "")
+    doc_meta = {k: v for k, v in metadata.items() if k != "text"}
+    doc_meta.setdefault("chunk_id", record_id)
+    return Document(page_content=text, metadata=doc_meta)
+
+
+# ── Local source manifest (fast UI listing with zero Pinecone read units) ─────
+
+def read_sources_manifest() -> list[str]:
+    """Read sorted indexed filenames tracked in the local manifest."""
+    path = Path(config.SOURCES_MANIFEST_PATH)
+    if not path.is_file():
+        return []
     try:
-        client = get_qdrant_client()
-        client.get_collection(config.COLLECTION_NAME)
-
-        scroll_filter = _user_filter(user_id)
-        sources: set[str] = set()
-        offset = None
-
-        while True:
-            records, next_offset = client.scroll(
-                collection_name=config.COLLECTION_NAME,
-                scroll_filter=scroll_filter,
-                limit=1000,
-                offset=offset,
-                with_payload=True,
-                with_vectors=False,
-            )
-            for record in records:
-                source = record.payload.get("metadata", {}).get("source")
-                if source:
-                    clean = str(source) if str(source).startswith("http") else os.path.basename(str(source))
-                    if clean:
-                        sources.add(clean)
-            if next_offset is None:
-                break
-            offset = next_offset
-
-        return sorted(sources)
-    except Exception as exc:
-        logger.error("[Qdrant] get_indexed_sources failed: %s", exc)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return sorted(set(str(s) for s in data)) if isinstance(data, list) else []
+    except (OSError, ValueError):
         return []
 
 
-def delete_source(source_name: str, user_id: str | None = None) -> bool:
-    """Delete all chunks belonging to *source_name* (optionally scoped by user_id)."""
-    from qdrant_client.http import models
+def _write_sources_manifest(sources: set[str]) -> None:
+    path = Path(config.SOURCES_MANIFEST_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(sources), indent=2), encoding="utf-8")
 
+
+# ── Public Vector Operations ──────────────────────────────────────────────────
+
+def add_documents(chunks: list[Document]) -> int:
+    """Embed and upsert document chunks into Pinecone in batches."""
+    if not chunks:
+        return 0
+
+    index = get_pinecone_index()
+    vectors_values = get_embeddings().embed_documents([c.page_content for c in chunks])
+    namespace = _namespace()
+    batch_size = config.PINECONE_UPSERT_BATCH_SIZE
+
+    records = [
+        {
+            "id": str(chunk.metadata["chunk_id"]),
+            "values": embedding,
+            "metadata": _clean_metadata(chunk),
+        }
+        for chunk, embedding in zip(chunks, vectors_values)
+    ]
+
+    for start in range(0, len(records), batch_size):
+        index.upsert(vectors=records[start : start + batch_size], namespace=namespace)
+
+    sources = set(read_sources_manifest())
+    for chunk in chunks:
+        src = chunk.metadata.get("source")
+        if src:
+            sources.add(os.path.basename(str(src)))
+    _write_sources_manifest(sources)
+
+    logger.info("[Pinecone] Upserted %d chunks into namespace '%s'.", len(records), namespace)
+    return len(records)
+
+
+def query_similar(
+    query: str,
+    top_k: int = config.TOP_K,
+    target_sources: list[str] | None = None,
+) -> list[Document]:
+    """Embed *query* and return the top-k matching Documents from Pinecone."""
+    index = get_pinecone_index()
+    query_vector = get_embeddings().embed_query(query)
+
+    query_filter = None
+    if target_sources:
+        names = [os.path.basename(s) for s in target_sources]
+        query_filter = {"source": {"$in": names}}
+
+    response = index.query(
+        vector=query_vector,
+        top_k=top_k,
+        namespace=_namespace(),
+        filter=query_filter,
+        include_metadata=True,
+    )
+    return [
+        _record_to_document(match.id, match.metadata or {})
+        for match in (response.matches or [])
+    ]
+
+
+def fetch_by_ids(ids: list[str]) -> list[Document]:
+    """Fetch specific chunks from Pinecone by their deterministic IDs."""
+    if not ids:
+        return []
+
+    index = get_pinecone_index()
+    response = index.fetch(ids=ids, namespace=_namespace())
+    vectors = getattr(response, "vectors", None) or {}
+    return [
+        _record_to_document(vec_id, getattr(vec, "metadata", None) or {})
+        for vec_id, vec in vectors.items()
+    ]
+
+
+def get_indexed_sources() -> list[str]:
+    """Return sorted filenames tracked in the library manifest."""
+    return read_sources_manifest()
+
+
+def delete_source(source_name: str) -> bool:
+    """Delete all Pinecone vectors and the staged local file for *source_name*."""
+    filename = os.path.basename(source_name)
     try:
-        client = get_qdrant_client()
-        client.get_collection(config.COLLECTION_NAME)
+        index = get_pinecone_index()
+        index.delete(filter={"source": {"$eq": filename}}, namespace=_namespace())
 
-        scroll_filter = _user_filter(user_id)
-        matching_sources: set[str] = set()
-        offset = None
+        local_file = os.path.join(config.UPLOAD_DIR, filename)
+        if os.path.isfile(local_file):
+            os.remove(local_file)
 
-        while True:
-            records, next_offset = client.scroll(
-                collection_name=config.COLLECTION_NAME,
-                scroll_filter=scroll_filter,
-                limit=1000,
-                offset=offset,
-                with_payload=True,
-                with_vectors=False,
-            )
-            for record in records:
-                stored = record.payload.get("metadata", {}).get("source")
-                if not stored:
-                    continue
-                stored_text = str(stored)
-                if stored_text == source_name or os.path.basename(stored_text) == source_name:
-                    matching_sources.add(stored_text)
-            if next_offset is None:
-                break
-            offset = next_offset
+        sources = set(read_sources_manifest())
+        sources.discard(filename)
+        _write_sources_manifest(sources)
 
-        if not matching_sources:
-            logger.warning("[Qdrant] No indexed chunks found for source: %s", source_name)
-            return False
-
-        must_conditions = [
-            models.Filter(
-                should=[
-                    models.FieldCondition(key="metadata.source", match=models.MatchValue(value=src))
-                    for src in matching_sources
-                ]
-            )
-        ]
-        if user_id:
-            must_conditions.append(
-                models.FieldCondition(key="metadata.user_id", match=models.MatchValue(value=user_id))
-            )
-
-        client.delete(
-            collection_name=config.COLLECTION_NAME,
-            points_selector=models.FilterSelector(filter=models.Filter(must=must_conditions)),
-            wait=True,
-        )
-
-        # Only remove the staged file when no remaining local chunks reference it.
-        if not str(source_name).startswith("http"):
-            remaining, _ = client.scroll(
-                collection_name=config.COLLECTION_NAME,
-                scroll_filter=models.Filter(
-                    must=[
-                        models.FieldCondition(
-                            key="metadata.source",
-                            match=models.MatchValue(value=os.path.basename(source_name)),
-                        ),
-                        models.FieldCondition(key="metadata.origin", match=models.MatchValue(value="local")),
-                    ]
-                ),
-                limit=1,
-                with_payload=False,
-                with_vectors=False,
-            )
-            local_file = os.path.join(config.UPLOAD_DIR, os.path.basename(source_name))
-            if not remaining and os.path.isfile(local_file):
-                os.remove(local_file)
-
-        bump_corpus_version()
-        logger.info("[Qdrant] Deleted source '%s' (%d variant(s))", source_name, len(matching_sources))
+        logger.info("[Pinecone] Deleted source '%s'", filename)
         return True
     except Exception as exc:
-        logger.error("[Qdrant] delete_source failed for '%s': %s", source_name, exc)
+        logger.error("[Pinecone] delete_source failed for '%s': %s", filename, exc)
         return False
+
+
+def clear_index() -> None:
+    """Delete all vectors in the app's Pinecone namespace."""
+    if not is_pinecone_configured():
+        return
+    index = get_pinecone_index()
+    index.delete(delete_all=True, namespace=_namespace())
+    _write_sources_manifest(set())
+    logger.info("[Pinecone] Cleared namespace '%s'.", _namespace())

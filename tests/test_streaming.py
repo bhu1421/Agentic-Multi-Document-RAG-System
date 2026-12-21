@@ -3,80 +3,102 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from backend.graph import _stream_chain, answer_node
-from backend import rag
+from langchain_core.documents import Document
+
+from backend import graph, rag
 
 
 class _FakeChain:
-    def __init__(self, tokens, delay=0.0):
+    def __init__(self, tokens):
         self._tokens = tokens
-        self._delay = delay
 
     def stream(self, _inputs):
         for tok in self._tokens:
-            if self._delay:
-                time.sleep(self._delay)
             yield SimpleNamespace(content=tok)
 
 
-class TestStreaming(unittest.TestCase):
-    def test_suppresses_insufficient_context_marker_from_stream(self):
-        q = queue.Queue()
-        chain = _FakeChain(["INSUFF", "ICIENT_", "CONTEXT"])
-        full = _stream_chain(chain, {}, token_queue=q, check_insufficient=True)
-        self.assertEqual(full, "INSUFFICIENT_CONTEXT")
-        self.assertTrue(q.empty())
+class TestStudyPipeline(unittest.TestCase):
+    def test_format_context_uses_one_based_pdf_page_citations(self):
+        docs = [
+            Document(page_content="Revenue grew 20%.", metadata={"source": "report.pdf", "page": 0}),
+            Document(page_content="Notes summary.", metadata={"source": "notes.md", "page": None}),
+        ]
+        context = graph.format_context_with_citations(docs)
+        self.assertIn("[Source: report.pdf, p.1]", context)
+        self.assertIn("[Source: notes.md]", context)
 
-    def test_flushes_normal_answer_tokens_after_prefix_check(self):
+    def test_contextualize_skips_llm_when_no_history(self):
+        with patch("backend.graph.get_llm") as mock_llm:
+            out = graph.contextualize_node({"query": "Summarize my PDF", "chat_history": [], "timings": {}})
+        self.assertEqual(out["search_query"], "Summarize my PDF")
+        mock_llm.assert_not_called()
+
+    def test_answer_node_admits_missing_info_when_no_docs_found(self):
         q = queue.Queue()
-        chain = _FakeChain(["IN", "DIA ", "is ", "great."])
-        full = _stream_chain(chain, {}, token_queue=q, check_insufficient=True)
-        emitted = []
+        state = {
+            "query": "What is my favorite color?",
+            "chat_history": [],
+            "retrieved_docs": [],
+            "source_type": "local",
+            "token_queue": q,
+            "timings": {},
+        }
+        with patch("backend.graph.get_llm") as mock_llm:
+            out = graph.answer_node(state)
+        mock_llm.assert_not_called()
+        self.assertIn("couldn't find relevant information", out["answer"].lower())
+        self.assertFalse(q.empty())
+
+    def test_stream_chain_emits_every_token(self):
+        q = queue.Queue()
+        full = graph._stream_chain(_FakeChain(["See ", "[resume.pdf, p.1]"]), {}, token_queue=q)
+        tokens = []
         while not q.empty():
-            emitted.append(q.get())
-        self.assertEqual(full, "INDIA is great.")
-        self.assertEqual("".join(text for _, text in emitted), "INDIA is great.")
+            tokens.append(q.get())
+        self.assertEqual(full, "See [resume.pdf, p.1]")
+        self.assertEqual(tokens, [("token", "See "), ("token", "[resume.pdf, p.1]")])
 
-    def test_stream_agentic_response_emits_tokens_before_node_completes(self):
-        """Regression test: tokens must stream live, not after generate_answer ends."""
+    def test_stream_answer_emits_tokens_before_node_completes(self):
         node_finished = threading.Event()
+        captured_config = {}
 
         class _FakeGraph:
-            def stream(self, state, stream_mode="updates"):
+            def stream(self, state, config=None, stream_mode="updates"):
+                captured_config.update(config or {})
                 q = state["token_queue"]
                 q.put(("token", "hello "))
                 time.sleep(0.05)
                 q.put(("token", "world"))
                 node_finished.set()
-                yield {"generate_answer": {"answer": "hello world", "source_type": "llm_knowledge", "timings": {}}}
+                yield {"generate_answer": {"answer": "hello world", "source_type": "local", "timings": {}}}
 
         with patch.object(rag, "get_compiled_graph", return_value=_FakeGraph()):
             first_token_seen_before_finish = False
-            for kind, payload in rag.stream_agentic_response("hi"):
+            meta = {}
+            for kind, payload in rag.stream_answer("hi"):
                 if kind == "token" and payload == "hello " and not node_finished.is_set():
                     first_token_seen_before_finish = True
+                if kind == "meta":
+                    meta = payload
 
         self.assertTrue(first_token_seen_before_finish)
+        self.assertEqual(meta.get("run_id"), str(captured_config.get("run_id")))
+        self.assertEqual(captured_config.get("run_name"), "study_assistant")
 
-    def test_answer_node_does_not_hallucinate_when_web_search_failed(self):
-        q = queue.Queue()
-        state = {
-            "query": "What is the gold price today?",
-            "chat_history": [],
-            "retrieved_docs": [],
-            "web_search_attempted": True,
-            "source_type": "web",
-            "token_queue": q,
-            "timings": {},
-        }
-        with patch("backend.graph.get_llm") as mock_llm:
-            result = answer_node(state)
-        mock_llm.assert_called_once()  # factory called, never invoked
-        self.assertEqual(result["source_type"], "web")
-        self.assertIn("couldn't retrieve live web search", result["answer"].lower())
-        self.assertFalse(q.empty())
+    def test_contextualize_calls_llm_with_history(self):
+        fake_llm = MagicMock()
+        fake_resp = MagicMock(content="What projects are on Bhuvan's resume?")
+        with patch.object(graph, "get_llm", return_value=fake_llm), \
+             patch.object(graph, "_CONTEXTUALIZE_PROMPT") as mock_prompt:
+            mock_prompt.__or__.return_value.invoke.return_value = fake_resp
+            out = graph.contextualize_node({
+                "query": "What are his projects?",
+                "chat_history": [{"role": "user", "content": "Summarize Bhuvan's resume"}],
+                "timings": {},
+            })
+        self.assertEqual(out["search_query"], "What projects are on Bhuvan's resume?")
 
 
 if __name__ == "__main__":

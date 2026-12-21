@@ -1,116 +1,68 @@
 {
   "documents": [
     {
-      "id": "doc_auth",
-      "source": "auth_guide.md",
-      "text": "Authentication uses short-lived OAuth2 bearer tokens with PKCE. Access tokens expire after 15 minutes and must be refreshed via POST /v2/oauth/token using the rotating refresh token header X-Refresh-Token-ID."
+      "id": "doc_ml_basics",
+      "source": "ml_notes.md",
+      "text": "Gradient descent updates model parameters in the opposite direction of the loss gradient using a learning rate alpha. Too large a learning rate causes divergence, while too small makes training slow."
     },
     {
-      "id": "doc_billing",
-      "source": "billing_policy.md",
-      "text": "Enterprise invoices are issued net-30 on the first business day of each month. Late balances over 45 days trigger automatic workspace suspension with error code BILL-4029."
+      "id": "doc_regularization",
+      "source": "ml_notes.md",
+      "text": "L2 regularization (Ridge) adds the squared magnitude of weights to the loss function to discourage overly complex models and reduce overfitting on noisy training datasets."
     },
     {
-      "id": "doc_cache",
-      "source": "caching_notes.md",
-      "text": "Redis response caching uses a 6-hour TTL for static document answers. Live web search responses bypass the cache completely to avoid serving stale prices or weather data."
+      "id": "doc_resume",
+      "source": "resume.pdf",
+      "text": "Built a Personal Document & Study Assistant using Python, Streamlit, LangGraph, and Pinecone. Implemented inline page citations and fast CPU cross-encoder reranking with ms-marco-MiniLM-L-6-v2."
     },
     {
-      "id": "doc_chunking",
-      "source": "ingestion_spec.md",
-      "text": "Markdown documents are split by H1-H3 headers before falling back to recursive character chunking at 800 characters with a 150-character overlap. Each chunk stores a monotonic integer chunk_index."
+      "id": "doc_privacy",
+      "source": "study_guide.pdf",
+      "text": "Under India's DPDP Act, a Data Fiduciary must obtain clear, informed, and unambiguous consent before processing personal data. Withdrawal of consent must be as easy as giving it."
     },
     {
-      "id": "doc_deploy",
-      "source": "deployment_runbook.md",
-      "text": "Production containers run as the non-root user appuser on port 8501. Health probes poll /_stcore/health every 30 seconds with a 60-second startup grace period."
+      "id": "doc_penalties",
+      "source": "study_guide.pdf",
+      "text": "Failure to take reasonable security safeguards to prevent a personal data breach can attract statutory penalties up to INR 250 crore under Section 33 of the DPDP Act."
+    },
+    {
+      "id": "doc_deadlines",
+      "source": "semester_plan.md",
+      "text": "Midterm exam is scheduled for October 14. The capstone proposal is due November 2, and final project presentations run from December 8 to December 10."
     },
     {
       "id": "doc_eval",
       "source": "evaluation_guide.md",
-      "text": "Retrieval quality is tracked using Hit@K and Mean Reciprocal Rank (MRR). A single number like routing accuracy on easy queries does not guarantee accurate document answers."
+      "text": "Retrieval quality is measured with Hit@K and Mean Reciprocal Rank (MRR). Hit@1 checks whether the right passage is ranked first; MRR rewards higher placement across all test queries."
     },
     {
-      "id": "doc_guardrail",
-      "source": "safety_spec.md",
-      "text": "Deterministic checks run before any LLM classification: empty queries, length limits, spam patterns, prompt injections, and malicious keywords. Short greetings skip the LLM check."
-    },
-    {
-      "id": "doc_qdrant",
-      "source": "vector_store.md",
-      "text": "Qdrant stores 384-dimensional cosine embeddings from all-MiniLM-L6-v2. Payload keyword indices cover metadata.source, metadata.file_type, metadata.parent_id, and metadata.user_id."
+      "id": "doc_chunking",
+      "source": "rag_notes.md",
+      "text": "Documents are split into 800-character chunks with 150 characters of overlap. Each chunk stores its source filename, page number, and a sequential chunk_index so nearby passages stay in reading order."
     },
     {
       "id": "doc_rerank",
-      "source": "reranking_notes.md",
-      "text": "Cross-encoder reranking with BAAI/bge-reranker-large jointly attends to query and passage tokens for higher precision, trading extra CPU latency for calibrated relevance scores."
+      "source": "rag_notes.md",
+      "text": "A cross-encoder reranker scores each (question, passage) pair together instead of comparing separate embeddings. That joint scoring improves relevance estimates at a modest CPU latency cost."
     },
     {
-      "id": "doc_ssrf",
-      "source": "security_checklist.md",
-      "text": "Outbound URL ingestion validates schemes and blocks loopback, private, and link-local addresses such as 169.254.169.254 to reduce server-side request forgery exposure."
+      "id": "doc_safety",
+      "source": "rag_notes.md",
+      "text": "Simple deterministic checks block empty messages, spam repetition, prompt injections, and malicious requests in under a millisecond without calling any language model."
     }
   ],
   "queries": [
-    {
-      "query": "BILL-4029",
-      "expected_source": "billing_policy.md",
-      "type": "exact_keyword"
-    },
-    {
-      "query": "X-Refresh-Token-ID header",
-      "expected_source": "auth_guide.md",
-      "type": "exact_keyword"
-    },
-    {
-      "query": "/_stcore/health probe interval",
-      "expected_source": "deployment_runbook.md",
-      "type": "exact_keyword"
-    },
-    {
-      "query": "169.254.169.254 metadata endpoint",
-      "expected_source": "security_checklist.md",
-      "type": "exact_keyword"
-    },
-    {
-      "query": "all-MiniLM-L6-v2 cosine dimensions",
-      "expected_source": "vector_store.md",
-      "type": "exact_keyword"
-    },
-    {
-      "query": "Why do we avoid storing current market prices in Redis?",
-      "expected_source": "caching_notes.md",
-      "type": "semantic"
-    },
-    {
-      "query": "How do we preserve the natural order of text pieces inside a document?",
-      "expected_source": "ingestion_spec.md",
-      "type": "semantic"
-    },
-    {
-      "query": "How do we stop simple hello messages from wasting API calls?",
-      "expected_source": "safety_spec.md",
-      "type": "semantic"
-    },
-    {
-      "query": "Which metric checks where the first right passage appears in search results?",
-      "expected_source": "evaluation_guide.md",
-      "type": "semantic"
-    },
-    {
-      "query": "What makes a second-stage neural scorer more accurate on CPU at higher latency?",
-      "expected_source": "reranking_notes.md",
-      "type": "semantic"
-    },
-    {
-      "query": "When do accounts get disabled for unpaid bills?",
-      "expected_source": "billing_policy.md",
-      "type": "semantic"
-    },
-    {
-      "query": "POST /v2/oauth/token expiry time",
-      "expected_source": "auth_guide.md",
-      "type": "hybrid"
-    }
+    {"query": "What is the maximum penalty under Section 33 of the DPDP Act?", "expected_source": "study_guide.pdf", "type": "fact"},
+    {"query": "How easy should it be to withdraw data processing consent?", "expected_source": "study_guide.pdf", "type": "semantic"},
+    {"query": "When is the capstone proposal due?", "expected_source": "semester_plan.md", "type": "fact"},
+    {"query": "Which reranker model is listed on the resume?", "expected_source": "resume.pdf", "type": "fact"},
+    {"query": "What happens if the learning rate is set too high?", "expected_source": "ml_notes.md", "type": "semantic"},
+    {"query": "How does Ridge help prevent overfitting?", "expected_source": "ml_notes.md", "type": "semantic"},
+    {"query": "Which metric checks if the best passage appears at position 1?", "expected_source": "evaluation_guide.md", "type": "semantic"},
+    {"query": "How do we keep nearby chunks in their original reading order?", "expected_source": "rag_notes.md", "type": "semantic"},
+    {"query": "Why is a cross-encoder more accurate than comparing two vectors?", "expected_source": "rag_notes.md", "type": "semantic"},
+    {"query": "How do we block prompt injections without spending API calls?", "expected_source": "rag_notes.md", "type": "semantic"},
+    {"query": "INR 250 crore breach", "expected_source": "study_guide.pdf", "type": "keyword"},
+    {"query": "chunk_index 800 characters", "expected_source": "rag_notes.md", "type": "keyword"}
   ]
 }

@@ -2,18 +2,14 @@ from typing import Any, List, Optional, TypedDict
 from langchain_core.documents import Document
 
 
-class AgentState(TypedDict):
-    """Shared state passed between LangGraph nodes.
-
-    Initialize every key before invoking the graph (see rag._build_initial_state).
-    """
+class ChatState(TypedDict):
+    """Shared state passed between steps of the question-answering flow."""
 
     # ── Input & per-request options ───────────────────────────────────────────
     query: str                       # Original user question (never overwritten)
-    search_query: str                # Active retrieval query (may be rewritten)
+    search_query: str                # Standalone/rewritten query used for retrieval
     chat_history: list
-    user_id: str
-    enable_reranker: Optional[bool]  # None = auto-detect (env / GPU)
+    enable_reranker: Optional[bool]  # None = config.DEFAULT_ENABLE_RERANKER
 
     # ── Guardrail ─────────────────────────────────────────────────────────────
     guardrail_result: str            # "pass" | "blocked"
@@ -21,29 +17,19 @@ class AgentState(TypedDict):
 
     # ── Retrieval ─────────────────────────────────────────────────────────────
     retrieved_docs: List[Document]
-    reranker_scores: List[float]     # Raw cross-encoder scores aligned with retrieved_docs
+    reranker_scores: List[float]
     target_sources: List[str]
 
     # ── Query Rewriting ───────────────────────────────────────────────────────
     rewritten_query: str
     retrieval_attempts: int
-    retrieval_confidence: Optional[float]  # None when not scored by cross-encoder
+    retrieval_confidence: Optional[float]  # None when reranker is disabled
 
     # ── Routing / Control ─────────────────────────────────────────────────────
-    strategy: str
-    source_type: str
-    needs_web_search: bool
-    web_search_attempted: bool
+    strategy: str                    # "document_search" | "targeted_search" | "general_knowledge"
+    source_type: str                 # "local" | "targeted_search" | "general_knowledge" | "guardrail"
 
-    # ── Cache ─────────────────────────────────────────────────────────────────
-    cache_hit: bool
-
-    # ── Output ────────────────────────────────────────────────────────────────
+    # ── Output & Observability ────────────────────────────────────────────────
     answer: str
-
-    # ── Observability ─────────────────────────────────────────────────────────
     timings: dict
-
-    # ── Streaming ─────────────────────────────────────────────────────────────
-    # Optional queue.Queue receiving ("token", text) tuples during generation.
-    token_queue: Any
+    token_queue: Any                 # Optional queue.Queue for live token streaming

@@ -12,10 +12,8 @@ env/
 .git/
 .github/
 
-# Runtime data & vector DB
-local_qdrant/
+# Runtime data
 uploaded_docs/
-cloned_repos/
 *.db
 *.sqlite3
 

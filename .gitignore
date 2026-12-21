@@ -9,10 +9,8 @@ __pycache__/
 *.pyo
 *.pyd
 
-# Data & Databases
-local_qdrant/
+# Local uploaded files & databases
 uploaded_docs/
-cloned_repos/
 *.db
 *.sqlite3
 
