@@ -181,6 +181,7 @@ def get_agentic_response(
 def generate_followup_questions(query: str, answer: str) -> list[str]:
     """Generate up to 3 concise follow-up questions from a Q&A pair."""
     from langchain_core.prompts import ChatPromptTemplate
+    from backend import config
     from backend.llm import get_llm
 
     prompt = ChatPromptTemplate.from_messages([
@@ -193,7 +194,8 @@ def generate_followup_questions(query: str, answer: str) -> list[str]:
     ])
 
     try:
-        result = (prompt | get_llm()).invoke({"query": query, "answer": answer[:600]})
+        llm = get_llm(model_name=config.ROUTER_LLM_MODEL)
+        result = (prompt | llm).invoke({"query": query, "answer": answer[:600]})
         return [
             line.lstrip("- ").strip()
             for line in result.content.strip().splitlines()

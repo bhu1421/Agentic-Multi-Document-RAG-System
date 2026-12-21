@@ -19,6 +19,12 @@ from backend.logger import get_logger
 logger = get_logger(__name__)
 
 _RE_TOKEN = re.compile(r"[a-zA-Z0-9]+")
+_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for",
+    "from", "get", "how", "i", "in", "is", "it", "of", "on", "or", "that",
+    "the", "this", "to", "was", "we", "were", "what", "when", "where",
+    "which", "who", "why", "with", "you", "your",
+})
 
 # Cache key: (user_id, corpus_version) -> (bm25_index, documents)
 _cache_lock = threading.Lock()
@@ -26,8 +32,8 @@ _bm25_cache: dict[tuple[str | None, str], tuple[object, list[Document]]] = {}
 
 
 def _tokenise(text: str) -> list[str]:
-    """Lowercase and split on non-alphanumeric boundaries."""
-    return _RE_TOKEN.findall(text.lower())
+    """Lowercase, split on non-alphanumeric boundaries, and drop common stopwords."""
+    return [tok for tok in _RE_TOKEN.findall(text.lower()) if tok not in _STOPWORDS]
 
 
 def clear_bm25_cache() -> None:
@@ -128,18 +134,26 @@ def reciprocal_rank_fusion(
     dense_docs: list[Document],
     bm25_docs: list[Document],
     k: int | None = None,
+    dense_weight: float | None = None,
+    bm25_weight: float | None = None,
 ) -> list[Document]:
-    """Merge ranked dense and sparse lists using Reciprocal Rank Fusion (RRF)."""
+    """Merge ranked dense and sparse lists using weighted Reciprocal Rank Fusion (RRF)."""
     if k is None:
         k = config.RRF_K
+    if dense_weight is None:
+        dense_weight = config.RRF_DENSE_WEIGHT
+    if bm25_weight is None:
+        bm25_weight = config.RRF_BM25_WEIGHT
 
     doc_map: dict[str, Document] = {}
     score_map: dict[str, float] = {}
 
-    for docs in (dense_docs, bm25_docs):
+    for weight, docs in ((dense_weight, dense_docs), (bm25_weight, bm25_docs)):
+        if weight <= 0:
+            continue
         for rank, doc in enumerate(docs, start=1):
             chunk_id = doc.metadata.get("chunk_id") or f"unknown_{id(doc)}"
-            rrf_score = 1.0 / (k + rank)
+            rrf_score = weight / (k + rank)
             if chunk_id in score_map:
                 score_map[chunk_id] += rrf_score
             else:
@@ -150,9 +164,11 @@ def reciprocal_rank_fusion(
     fused_docs = [doc_map[chunk_id] for chunk_id, _ in ordered]
 
     logger.info(
-        "[RRF] Fused %d dense + %d BM25 → %d unique docs",
+        "[RRF] Fused %d dense (w=%.2f) + %d BM25 (w=%.2f) → %d unique docs",
         len(dense_docs),
+        dense_weight,
         len(bm25_docs),
+        bm25_weight,
         len(fused_docs),
     )
     return fused_docs

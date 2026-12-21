@@ -7,7 +7,6 @@ import os
 import threading
 import uuid
 
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_qdrant import Qdrant
 
 from backend import config
@@ -40,8 +39,10 @@ def bump_corpus_version() -> str:
 
 
 @functools.lru_cache(maxsize=1)
-def get_embeddings() -> HuggingFaceEmbeddings:
+def get_embeddings():
     """Load and cache the sentence-transformer embedding model."""
+    from langchain_huggingface import HuggingFaceEmbeddings
+
     device = get_device()
     logger.info("[Device] %s running on: %s", config.EMBEDDING_MODEL, device.upper())
     return HuggingFaceEmbeddings(
@@ -81,7 +82,16 @@ def get_vector_store() -> Qdrant:
     client = get_qdrant_client()
 
     try:
-        client.get_collection(config.COLLECTION_NAME)
+        info = client.get_collection(config.COLLECTION_NAME)
+        existing_vectors = info.config.params.vectors
+        existing_dim = getattr(existing_vectors, "size", None)
+        if existing_dim is not None and existing_dim != config.EMBEDDING_DIM:
+            raise ValueError(
+                f"Qdrant collection '{config.COLLECTION_NAME}' has vector dim {existing_dim}, "
+                f"but config.EMBEDDING_DIM is {config.EMBEDDING_DIM}. Clear the database to rebuild."
+            )
+    except ValueError:
+        raise
     except Exception:
         from qdrant_client.http.models import Distance, VectorParams
 
@@ -199,9 +209,26 @@ def delete_source(source_name: str, user_id: str | None = None) -> bool:
             wait=True,
         )
 
-        local_file = os.path.join(config.UPLOAD_DIR, os.path.basename(source_name))
-        if os.path.isfile(local_file):
-            os.remove(local_file)
+        # Only remove the staged file when no remaining local chunks reference it.
+        if not str(source_name).startswith("http"):
+            remaining, _ = client.scroll(
+                collection_name=config.COLLECTION_NAME,
+                scroll_filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="metadata.source",
+                            match=models.MatchValue(value=os.path.basename(source_name)),
+                        ),
+                        models.FieldCondition(key="metadata.origin", match=models.MatchValue(value="local")),
+                    ]
+                ),
+                limit=1,
+                with_payload=False,
+                with_vectors=False,
+            )
+            local_file = os.path.join(config.UPLOAD_DIR, os.path.basename(source_name))
+            if not remaining and os.path.isfile(local_file):
+                os.remove(local_file)
 
         bump_corpus_version()
         logger.info("[Qdrant] Deleted source '%s' (%d variant(s))", source_name, len(matching_sources))

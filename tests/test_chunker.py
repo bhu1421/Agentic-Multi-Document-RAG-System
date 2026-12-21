@@ -1,8 +1,9 @@
+from types import SimpleNamespace
 import unittest
 from langchain_core.documents import Document
 
 from backend.chunker import chunk_documents
-from backend.retrieval import _reading_order_key
+from backend.retrieval import _reading_order_key, expand_to_parent_context
 
 
 class TestChunkerAndReadingOrder(unittest.TestCase):
@@ -26,6 +27,32 @@ class TestChunkerAndReadingOrder(unittest.TestCase):
         ]
         ordered = sorted(docs, key=_reading_order_key)
         self.assertEqual([d.page_content for d in ordered], ["0", "a", "b", "c"])
+
+    def test_parent_expansion_preserves_late_matched_chunk_in_large_doc(self):
+        """Regression test: matched chunk #150 in a 200-chunk single-parent doc must never be dropped."""
+        records = [
+            SimpleNamespace(
+                payload={
+                    "page_content": f"chunk {i}",
+                    "metadata": {"chunk_id": f"c{i}", "parent_id": "bigdoc", "page": None, "chunk_index": i},
+                }
+            )
+            for i in range(200)
+        ]
+
+        class _FakeClient:
+            def scroll(self, **_kwargs):
+                return records, None
+
+        store = SimpleNamespace(client=_FakeClient(), collection_name="test")
+        matched = [
+            Document(
+                page_content="chunk 150",
+                metadata={"chunk_id": "c150", "parent_id": "bigdoc", "page": None, "chunk_index": 150},
+            )
+        ]
+        expanded = expand_to_parent_context(matched, store, neighbor_window=1)
+        self.assertEqual([d.metadata["chunk_index"] for d in expanded], [149, 150, 151])
 
 
 if __name__ == "__main__":

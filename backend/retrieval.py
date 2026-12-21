@@ -97,29 +97,52 @@ def expand_to_parent_context(
     matched_docs: list[Document],
     store,
     top_n_parents: int = config.MAX_PARENTS,
+    neighbor_window: int = 1,
     user_id: str | None = None,
 ) -> list[Document]:
-    """Fetch sibling chunks sharing the same parent_id in reading order."""
+    """Expand matched chunks with nearby siblings (±neighbor_window) in reading order.
+
+    Every originally matched chunk is preserved first so large single-parent
+    documents (e.g. long .txt/.md files) can never drop a matched chunk when
+    the expanded result is capped at ``config.MAX_EXPANDED_CHUNKS``.
+    """
     if not store or not matched_docs:
         return matched_docs
 
-    parent_ids: list[str] = []
-    seen_parents: set[str] = set()
+    selected_by_id: dict[str, Document] = {}
+    matched_indices_by_parent: dict[str, set[int]] = {}
+    selected_list: list[Document] = []
+
+    def _add_doc(doc: Document) -> bool:
+        chunk_id = doc.metadata.get("chunk_id")
+        if chunk_id is not None:
+            if chunk_id in selected_by_id:
+                return False
+            selected_by_id[chunk_id] = doc
+        selected_list.append(doc)
+        return True
+
+    # 1. Keep all originally matched chunks first (up to hard cap).
     for doc in matched_docs:
+        if len(selected_list) >= config.MAX_EXPANDED_CHUNKS:
+            break
+        _add_doc(doc)
+
         pid = doc.metadata.get("parent_id")
-        if pid and pid not in seen_parents:
-            seen_parents.add(pid)
-            parent_ids.append(pid)
-            if len(parent_ids) >= top_n_parents:
-                break
+        idx = doc.metadata.get("chunk_index")
+        if pid and isinstance(idx, int):
+            if pid in matched_indices_by_parent or len(matched_indices_by_parent) < top_n_parents:
+                matched_indices_by_parent.setdefault(pid, set()).add(idx)
 
-    if not parent_ids:
-        return matched_docs
+    if not matched_indices_by_parent or len(selected_list) >= config.MAX_EXPANDED_CHUNKS:
+        selected_list.sort(key=_reading_order_key)
+        return selected_list[: config.MAX_EXPANDED_CHUNKS]
 
-    expanded_docs: list[Document] = []
-    seen_chunks: set[str] = set()
+    # 2. Fetch nearby siblings (±neighbor_window) within each matched parent.
+    for pid, matched_indices in matched_indices_by_parent.items():
+        if len(selected_list) >= config.MAX_EXPANDED_CHUNKS:
+            break
 
-    for pid in parent_ids:
         must_conditions = [
             models.FieldCondition(key="metadata.parent_id", match=models.MatchValue(value=pid))
         ]
@@ -129,32 +152,34 @@ def expand_to_parent_context(
             )
 
         try:
-            records, _ = store.client.scroll(
-                collection_name=store.collection_name,
-                scroll_filter=models.Filter(must=must_conditions),
-                limit=100,
-                with_payload=True,
-                with_vectors=False,
-            )
-            siblings = [
-                Document(
-                    page_content=r.payload.get("page_content", ""),
-                    metadata=r.payload.get("metadata", {}),
+            scroll_filter = models.Filter(must=must_conditions)
+            offset = None
+            while len(selected_list) < config.MAX_EXPANDED_CHUNKS:
+                records, next_offset = store.client.scroll(
+                    collection_name=store.collection_name,
+                    scroll_filter=scroll_filter,
+                    limit=200,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
                 )
-                for r in records
-            ]
-            siblings.sort(key=_reading_order_key)
-
-            for doc in siblings:
-                chunk_id = doc.metadata.get("chunk_id")
-                if chunk_id is None or chunk_id not in seen_chunks:
-                    if chunk_id is not None:
-                        seen_chunks.add(chunk_id)
-                    expanded_docs.append(doc)
+                for record in records:
+                    metadata = record.payload.get("metadata", {})
+                    idx = metadata.get("chunk_index")
+                    if not isinstance(idx, int):
+                        continue
+                    if any(abs(idx - m_idx) <= neighbor_window for m_idx in matched_indices):
+                        _add_doc(Document(page_content=record.payload.get("page_content", ""), metadata=metadata))
+                        if len(selected_list) >= config.MAX_EXPANDED_CHUNKS:
+                            break
+                if next_offset is None:
+                    break
+                offset = next_offset
         except Exception as exc:
             logger.warning("[HierarchicalRetrieval] Failed to expand parent_id %s: %s", pid, exc)
 
-    return expanded_docs[: config.MAX_EXPANDED_CHUNKS]
+    selected_list.sort(key=_reading_order_key)
+    return selected_list[: config.MAX_EXPANDED_CHUNKS]
 
 
 def hybrid_retrieve(

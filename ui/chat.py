@@ -16,6 +16,7 @@ BADGE_MAP = {
     "web": ("🌐 Web Search", "badge-web"),
     "hybrid_web": ("🌐 Web + Documents", "badge-web"),
     "cached": ("⚡ Cached", "badge-llm"),
+    "guardrail": ("🛡️ Blocked", "badge-web"),
 }
 
 _NODE_DISPLAY_NAMES = {
@@ -37,7 +38,7 @@ def _badge_class(badge_text: str) -> str:
         return "badge-llm"
     if "targeted" in lower:
         return "badge-target"
-    if "web" in lower:
+    if "web" in lower or "blocked" in lower:
         return "badge-web"
     return "badge-docs"
 
@@ -241,7 +242,12 @@ def _handle_query(prompt: str) -> None:
                 if i < len(docs) - 1:
                     st.markdown("---")
 
-    followups = generate_followup_questions(prompt, answer)
+    should_suggest_followups = (
+        source_type != "guardrail"
+        and len(prompt.strip()) > 15
+        and not (source_type == "web" and not docs)
+    )
+    followups = generate_followup_questions(prompt, answer) if should_suggest_followups else []
     msg_idx = len(st.session_state.messages)
     _render_followup_chips(followups, key_prefix=f"new_{msg_idx}")
 

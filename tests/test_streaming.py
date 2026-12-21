@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from backend.graph import _stream_chain
+from backend.graph import _stream_chain, answer_node
 from backend import rag
 
 
@@ -59,6 +59,24 @@ class TestStreaming(unittest.TestCase):
                     first_token_seen_before_finish = True
 
         self.assertTrue(first_token_seen_before_finish)
+
+    def test_answer_node_does_not_hallucinate_when_web_search_failed(self):
+        q = queue.Queue()
+        state = {
+            "query": "What is the gold price today?",
+            "chat_history": [],
+            "retrieved_docs": [],
+            "web_search_attempted": True,
+            "source_type": "web",
+            "token_queue": q,
+            "timings": {},
+        }
+        with patch("backend.graph.get_llm") as mock_llm:
+            result = answer_node(state)
+        mock_llm.assert_called_once()  # factory called, never invoked
+        self.assertEqual(result["source_type"], "web")
+        self.assertIn("couldn't retrieve live web search", result["answer"].lower())
+        self.assertFalse(q.empty())
 
 
 if __name__ == "__main__":

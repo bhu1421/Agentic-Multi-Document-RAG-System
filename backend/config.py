@@ -8,10 +8,11 @@ retrieval thresholds, or cache settings without touching pipeline logic.
 import os
 
 # ── LLM ───────────────────────────────────────────────────────────────────────
-LLM_MODEL: str = "openai/gpt-oss-20b"      # Groq-hosted chat model
-LLM_TEMPERATURE: float = 0.1               # Near-deterministic for routing + RAG
-LLM_REQUEST_TIMEOUT: int = 30              # Seconds before a Groq request times out
-LLM_MAX_RETRIES: int = 2                   # Retry transient network errors
+LLM_MODEL: str = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
+ROUTER_LLM_MODEL: str = os.getenv("ROUTER_LLM_MODEL", LLM_MODEL)
+LLM_TEMPERATURE: float = 0.1                  # Near-deterministic for routing + RAG
+LLM_REQUEST_TIMEOUT: int = 30                 # Seconds before a Groq request times out
+LLM_MAX_RETRIES: int = 2                      # Retry transient network errors
 
 # ── Embedding & Reranker ──────────────────────────────────────────────────────
 EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"        # Local bi-encoder (no API key)
@@ -33,6 +34,8 @@ MAX_EXPANDED_CHUNKS: int = 50    # Hard cap after parent expansion
 ENABLE_HYBRID_SEARCH: bool = True
 BM25_TOP_K: int = 30
 RRF_K: int = 60
+RRF_DENSE_WEIGHT: float = 0.7
+RRF_BM25_WEIGHT: float = 0.3
 
 # ── Answer Generation ─────────────────────────────────────────────────────────
 CONTEXT_MAX_CHARS: int = 12_000

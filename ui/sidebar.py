@@ -69,10 +69,15 @@ def _ingest_sources(uploaded_files, web_urls_input: str, github_url_input: str) 
         return
 
     with st.spinner(f"🧮 Embedding {len(chunks)} chunks..."):
-        store = get_vector_store()
-        store.add_documents(chunks)
-        bump_corpus_version()
-        logger.info("[Qdrant] Stored %d chunks.", len(chunks))
+        try:
+            store = get_vector_store()
+            store.add_documents(chunks)
+            bump_corpus_version()
+            logger.info("[Qdrant] Stored %d chunks.", len(chunks))
+        except Exception as exc:
+            logger.exception("[Qdrant] Indexing failed")
+            st.error(f"⚠️ Failed to index sources: {exc}")
+            return
 
     st.success(f"✅ {len(all_raw_docs)} source(s) → {len(chunks)} chunks indexed")
 

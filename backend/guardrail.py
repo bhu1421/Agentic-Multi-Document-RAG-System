@@ -236,7 +236,7 @@ def guardrail_node(state: dict) -> dict:
     if config.GUARDRAIL_ENABLE_LLM_CHECK:
         try:
             from backend.llm import get_llm
-            llm = get_llm()
+            llm = get_llm(model_name=config.ROUTER_LLM_MODEL)
         except Exception:
             llm = None
 
@@ -248,6 +248,7 @@ def guardrail_node(state: dict) -> dict:
         return {
             "guardrail_result": "blocked",
             "guardrail_reason": reason,
+            "source_type": "guardrail",
             "answer": _get_block_message(reason),
             "timings": {**state.get("timings", {}), "guardrail": elapsed},
         }

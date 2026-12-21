@@ -59,6 +59,11 @@ class TestGuardrail(unittest.TestCase):
         self.assertEqual(reason, "Off-topic request")
         llm.with_structured_output.assert_called_once()
 
+    def test_guardrail_node_sets_guardrail_source_type_when_blocked(self):
+        out = guardrail.guardrail_node({"query": "   ", "timings": {}})
+        self.assertEqual(out["guardrail_result"], "blocked")
+        self.assertEqual(out["source_type"], "guardrail")
+
 
 if __name__ == "__main__":
     unittest.main()

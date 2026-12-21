@@ -4,6 +4,8 @@ Document, web URL, and GitHub repository loaders.
 
 import ipaddress
 import os
+import re
+import shutil
 import socket
 from pathlib import Path
 from urllib.parse import urlparse
@@ -129,11 +131,15 @@ def load_github_repo(repo_url: str, user_id: str | None = None):
         if not repo_name:
             return []
 
-        repo_root = CLONED_REPOS_DIR / (user_id or "public")
+        safe_user = re.sub(r"[^\w-]", "_", user_id or "public") or "public"
+        safe_repo = re.sub(r"[^\w.-]", "_", repo_name).strip(".") or "repo"
+        repo_root = CLONED_REPOS_DIR / safe_user
         repo_root.mkdir(parents=True, exist_ok=True)
-        repo_path = str(repo_root / repo_name)
+        repo_path = str(repo_root / safe_repo)
 
         for branch in ("main", "master", "develop"):
+            if os.path.exists(repo_path):
+                shutil.rmtree(repo_path, ignore_errors=True)
             try:
                 loader = GitLoader(
                     clone_url=repo_url.strip(),
@@ -144,12 +150,14 @@ def load_github_repo(repo_url: str, user_id: str | None = None):
                 docs = _attach_metadata(loader.load(), user_id=user_id, origin="github")
                 logger.info(
                     "[Loader] Cloned '%s' (branch: %s) — %d file(s) loaded.",
-                    repo_name, branch, len(docs),
+                    safe_repo, branch, len(docs),
                 )
                 return docs
             except Exception:
-                logger.debug("[Loader] Branch '%s' unavailable for '%s', trying next.", branch, repo_name)
+                logger.debug("[Loader] Branch '%s' unavailable for '%s', trying next.", branch, safe_repo)
 
+        if os.path.exists(repo_path):
+            shutil.rmtree(repo_path, ignore_errors=True)
         logger.warning("[Loader] Could not load repo '%s' on any default branch.", repo_url)
         return []
     except Exception as exc:

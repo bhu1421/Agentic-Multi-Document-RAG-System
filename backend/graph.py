@@ -44,7 +44,7 @@ def router_node(state: AgentState) -> dict:
     """Classify the query into llm_knowledge | web_search | targeted_search | all_docs."""
     t = time.time()
     indexed_sources = get_indexed_sources(state.get("user_id"))
-    route = route_query(state["query"], get_llm(), indexed_sources)
+    route = route_query(state["query"], get_llm(model_name=config.ROUTER_LLM_MODEL), indexed_sources)
     strategy = route["strategy"]
 
     return {
@@ -211,6 +211,20 @@ def answer_node(state: AgentState) -> dict:
     ) if chat_history else ""
 
     if not docs:
+        if state.get("web_search_attempted"):
+            msg = (
+                "I couldn't retrieve live web search results right now, so I can't verify "
+                "a current answer. Please try again in a moment."
+            )
+            if token_queue is not None:
+                token_queue.put(("token", msg))
+            return {
+                "answer": msg,
+                "needs_web_search": False,
+                "source_type": "web",
+                "timings": {**state.get("timings", {}), "generate_answer": round(time.time() - t, 2)},
+            }
+
         current_date = datetime.now().strftime("%B %d, %Y")
         prompt = ChatPromptTemplate.from_messages([
             ("system", f"You are a friendly AI assistant. Today's date is {current_date}. Be helpful and concise.\n\n{{history_str}}"),

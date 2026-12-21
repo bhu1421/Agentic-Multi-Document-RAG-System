@@ -15,9 +15,13 @@ class TestCache(unittest.TestCase):
             corpus_version="v1",
             chat_history=[{"role": "user", "content": "Previous question"}],
         )
+        diff_model = cache.build_cache_key(
+            "u1", "Summarize this", corpus_version="v1", chat_history=[], model_name="other-model"
+        )
         self.assertNotEqual(base, diff_user)
         self.assertNotEqual(base, diff_corpus)
         self.assertNotEqual(base, diff_hist)
+        self.assertNotEqual(base, diff_model)
 
     def test_key_normalises_whitespace_and_case(self):
         k1 = cache.build_cache_key("u1", "  What   is   RAG? ", corpus_version="v1")

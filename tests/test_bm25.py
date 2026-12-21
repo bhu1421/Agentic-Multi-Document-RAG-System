@@ -5,8 +5,20 @@ from backend.bm25 import _tokenise, reciprocal_rank_fusion
 
 
 class TestBM25AndRRF(unittest.TestCase):
-    def test_tokenise_splits_non_alphanumeric(self):
-        self.assertEqual(_tokenise("GPT-4.1 API_v2!"), ["gpt", "4", "1", "api", "v2"])
+    def test_tokenise_splits_non_alphanumeric_and_drops_stopwords(self):
+        self.assertEqual(_tokenise("What is the GPT-4.1 API_v2?"), ["gpt", "4", "1", "api", "v2"])
+
+    def test_weighted_rrf_prefers_dense_over_noisy_bm25_tie(self):
+        dense_top = Document(page_content="semantic hit", metadata={"chunk_id": "d1"})
+        bm25_noise = Document(page_content="keyword noise", metadata={"chunk_id": "b1"})
+        fused = reciprocal_rank_fusion(
+            dense_docs=[dense_top, bm25_noise],
+            bm25_docs=[bm25_noise, dense_top],
+            k=60,
+            dense_weight=0.7,
+            bm25_weight=0.3,
+        )
+        self.assertEqual(fused[0].metadata["chunk_id"], "d1")
 
     def test_rrf_boosts_documents_in_both_lists_and_deduplicates(self):
         d1 = Document(page_content="only dense", metadata={"chunk_id": "c1"})

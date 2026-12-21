@@ -80,11 +80,13 @@ def build_cache_key(
     query: str,
     corpus_version: str = "",
     chat_history: list | None = None,
+    model_name: str | None = None,
 ) -> str:
-    """Build a deterministic cache key scoped to user, corpus version, and recent history."""
+    """Build a deterministic cache key scoped to user, model, corpus version, and recent history."""
     normalised = " ".join(query.strip().lower().split())
     hist_hash = _history_digest(chat_history)
-    raw = f"{user_id}:{corpus_version}:{hist_hash}:{normalised}"
+    model = model_name if model_name is not None else config.LLM_MODEL
+    raw = f"{user_id}:{model}:{corpus_version}:{hist_hash}:{normalised}"
     return f"rag:cache:{hashlib.sha256(raw.encode('utf-8')).hexdigest()}"
 
 

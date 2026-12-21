@@ -1,0 +1,40 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Git & CI
+.git/
+.github/
+
+# Runtime data & vector DB
+local_qdrant/
+uploaded_docs/
+cloned_repos/
+*.db
+*.sqlite3
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Tests, docs, benchmarks (not needed at runtime)
+tests/
+eval/
+PROJECT_MASTERY.md
+README.md
+pyproject.toml
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

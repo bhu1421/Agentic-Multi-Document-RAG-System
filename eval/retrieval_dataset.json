@@ -1,0 +1,116 @@
+{
+  "documents": [
+    {
+      "id": "doc_auth",
+      "source": "auth_guide.md",
+      "text": "Authentication uses short-lived OAuth2 bearer tokens with PKCE. Access tokens expire after 15 minutes and must be refreshed via POST /v2/oauth/token using the rotating refresh token header X-Refresh-Token-ID."
+    },
+    {
+      "id": "doc_billing",
+      "source": "billing_policy.md",
+      "text": "Enterprise invoices are issued net-30 on the first business day of each month. Late balances over 45 days trigger automatic workspace suspension with error code BILL-4029."
+    },
+    {
+      "id": "doc_cache",
+      "source": "caching_notes.md",
+      "text": "Redis response caching uses a 6-hour TTL for static document answers. Live web search responses bypass the cache completely to avoid serving stale prices or weather data."
+    },
+    {
+      "id": "doc_chunking",
+      "source": "ingestion_spec.md",
+      "text": "Markdown documents are split by H1-H3 headers before falling back to recursive character chunking at 800 characters with a 150-character overlap. Each chunk stores a monotonic integer chunk_index."
+    },
+    {
+      "id": "doc_deploy",
+      "source": "deployment_runbook.md",
+      "text": "Production containers run as the non-root user appuser on port 8501. Health probes poll /_stcore/health every 30 seconds with a 60-second startup grace period."
+    },
+    {
+      "id": "doc_eval",
+      "source": "evaluation_guide.md",
+      "text": "Retrieval quality is tracked using Hit@K and Mean Reciprocal Rank (MRR). A single number like routing accuracy on easy queries does not guarantee accurate document answers."
+    },
+    {
+      "id": "doc_guardrail",
+      "source": "safety_spec.md",
+      "text": "Deterministic checks run before any LLM classification: empty queries, length limits, spam patterns, prompt injections, and malicious keywords. Short greetings skip the LLM check."
+    },
+    {
+      "id": "doc_qdrant",
+      "source": "vector_store.md",
+      "text": "Qdrant stores 384-dimensional cosine embeddings from all-MiniLM-L6-v2. Payload keyword indices cover metadata.source, metadata.file_type, metadata.parent_id, and metadata.user_id."
+    },
+    {
+      "id": "doc_rerank",
+      "source": "reranking_notes.md",
+      "text": "Cross-encoder reranking with BAAI/bge-reranker-large jointly attends to query and passage tokens for higher precision, trading extra CPU latency for calibrated relevance scores."
+    },
+    {
+      "id": "doc_ssrf",
+      "source": "security_checklist.md",
+      "text": "Outbound URL ingestion validates schemes and blocks loopback, private, and link-local addresses such as 169.254.169.254 to reduce server-side request forgery exposure."
+    }
+  ],
+  "queries": [
+    {
+      "query": "BILL-4029",
+      "expected_source": "billing_policy.md",
+      "type": "exact_keyword"
+    },
+    {
+      "query": "X-Refresh-Token-ID header",
+      "expected_source": "auth_guide.md",
+      "type": "exact_keyword"
+    },
+    {
+      "query": "/_stcore/health probe interval",
+      "expected_source": "deployment_runbook.md",
+      "type": "exact_keyword"
+    },
+    {
+      "query": "169.254.169.254 metadata endpoint",
+      "expected_source": "security_checklist.md",
+      "type": "exact_keyword"
+    },
+    {
+      "query": "all-MiniLM-L6-v2 cosine dimensions",
+      "expected_source": "vector_store.md",
+      "type": "exact_keyword"
+    },
+    {
+      "query": "Why do we avoid storing current market prices in Redis?",
+      "expected_source": "caching_notes.md",
+      "type": "semantic"
+    },
+    {
+      "query": "How do we preserve the natural order of text pieces inside a document?",
+      "expected_source": "ingestion_spec.md",
+      "type": "semantic"
+    },
+    {
+      "query": "How do we stop simple hello messages from wasting API calls?",
+      "expected_source": "safety_spec.md",
+      "type": "semantic"
+    },
+    {
+      "query": "Which metric checks where the first right passage appears in search results?",
+      "expected_source": "evaluation_guide.md",
+      "type": "semantic"
+    },
+    {
+      "query": "What makes a second-stage neural scorer more accurate on CPU at higher latency?",
+      "expected_source": "reranking_notes.md",
+      "type": "semantic"
+    },
+    {
+      "query": "When do accounts get disabled for unpaid bills?",
+      "expected_source": "billing_policy.md",
+      "type": "semantic"
+    },
+    {
+      "query": "POST /v2/oauth/token expiry time",
+      "expected_source": "auth_guide.md",
+      "type": "hybrid"
+    }
+  ]
+}
