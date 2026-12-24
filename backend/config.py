@@ -58,8 +58,8 @@ UPLOAD_DIR: str = "uploaded_docs"
 SOURCES_MANIFEST_PATH: str = os.path.join(UPLOAD_DIR, ".sources.json")
 MAX_FILE_SIZE_MB: int = 50
 
-# ── Guardrail (deterministic checks only — zero extra LLM calls) ──────────────
-GUARDRAIL_MAX_QUERY_LENGTH: int = 5000
+# ── Input Validation ──────────────────────────────────────────────────────────
+MAX_QUERY_LENGTH: int = 5000
 
 # ── Query Rewriting & Refusal ─────────────────────────────────────────────────
 RETRIEVAL_CONFIDENCE_THRESHOLD: float = 0.35  # Below this → rewrite & retry once

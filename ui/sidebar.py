@@ -29,7 +29,7 @@ def _sanitize_filename(name: str) -> str:
 
 def _ingest_files(uploaded_files) -> None:
     """Load, chunk, and index uploaded local documents into Pinecone."""
-    from backend.ingest import chunk_documents, load_documents
+    from backend.ingest import _get_vision_provider, chunk_documents, load_documents
 
     if not is_pinecone_configured():
         st.error("⚠️ Set `PINECONE_API_KEY` in `.env` before indexing documents.")
@@ -42,7 +42,7 @@ def _ingest_files(uploaded_files) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     all_raw_docs = []
 
-    with st.spinner("📄 Reading documents..."):
+    with st.spinner("📄 Reading documents & PDF tables (large PDFs may take ~1–2 min)..."):
         for uploaded_file in uploaded_files:
             if uploaded_file.size > MAX_FILE_SIZE_BYTES:
                 size_mb = uploaded_file.size / (1024 * 1024)
@@ -54,10 +54,21 @@ def _ingest_files(uploaded_files) -> None:
 
             safe_name = _sanitize_filename(uploaded_file.name)
             file_path = DATA_DIR / safe_name
+            previous_bytes = file_path.read_bytes() if file_path.exists() else None
             with open(file_path, "wb") as f:
                 f.write(uploaded_file.getbuffer())
 
-            all_raw_docs.extend(load_documents(str(file_path)))
+            docs = load_documents(str(file_path))
+            if not docs:
+                if previous_bytes is not None:
+                    file_path.write_bytes(previous_bytes)
+                    st.warning(f"⚠️ Couldn't read **{uploaded_file.name}**. Kept the previous copy.")
+                else:
+                    file_path.unlink(missing_ok=True)
+                    st.warning(f"⚠️ Couldn't read **{uploaded_file.name}** — skipped and removed.")
+                continue
+
+            all_raw_docs.extend(docs)
 
     if not all_raw_docs:
         st.warning("No readable text extracted from the selected file(s).")
@@ -79,6 +90,12 @@ def _ingest_files(uploaded_files) -> None:
             return
 
     st.success(f"✅ Indexed {len(all_raw_docs)} page(s)/doc(s) → {len(chunks)} passages")
+    visual_pages = sum(1 for d in all_raw_docs if d.metadata.get("has_visual"))
+    if visual_pages and _get_vision_provider() is None:
+        st.info(
+            f"🖼️ Found **{visual_pages}** page(s) with images/diagrams. "
+            "Add `GEMINI_API_KEY` or `OPENAI_API_KEY` in `.env` and re-upload to caption them."
+        )
 
 
 def render_sidebar() -> None:

@@ -19,7 +19,6 @@ Built around **three things that actually matter** for document Q&A:
 │   ├── ingest.py            # Load & chunk PDF (Markdown tables + optional vision), TXT, MD, CSV
 │   ├── vectordb.py          # Pinecone Serverless CRUD, source manifest, reset
 │   ├── retrieval.py         # O(1) neighbor chunk fetch & fast CPU reranking
-│   ├── guardrail.py         # Deterministic safety checks (0 LLM calls)
 │   ├── query.py             # Router, relevance scoring, and query rewriting
 │   ├── graph.py             # ChatState & LangGraph workflow
 │   └── pipeline.py          # Live streaming, sync runner, LangSmith feedback
@@ -41,9 +40,7 @@ Streamlit UI (app.py, ui/)
    ├── Ingestion: ingest.py (load → chunk) → vectordb.py (Pinecone)
    │
    └── Chat (pipeline.py → graph.py, streamed live)
-         START → guardrail (deterministic, 0 LLM calls) ──(blocked)──► END
-                      │
-                contextualize  (only when chat_history is non-empty)
+         START → contextualize  (only when chat_history is non-empty)
                       │
                    router (query.py)
                 ┌─────┴─────┐
@@ -100,4 +97,4 @@ python eval/1_retrieval_eval.py
 
 - **Single-user local library manifest**: Indexed filenames are tracked in `uploaded_docs/.sources.json` for fast UI display without burning Pinecone read units; deleting vectors directly in the Pinecone dashboard won't update that file automatically.
 - **PDF layout parsing**: Stage 1 (`pymupdf4llm`) preserves Markdown tables and headings locally; visual/scanned pages are only captioned when a vision key (`GEMINI_API_KEY` or `OPENAI_API_KEY`) is set.
-- **Real-PDF 4-layer eval**: `eval/data/` covers 82 real-world cases on a 98-page PDF (`1_retrieval_eval.py` through `4_ops_eval.py`).
+- **Real-PDF 4-layer eval**: `eval/data/` covers 76 real-world cases on a 98-page PDF (`1_retrieval_eval.py` through `4_ops_eval.py`).

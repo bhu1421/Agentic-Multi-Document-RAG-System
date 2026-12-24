@@ -16,7 +16,6 @@ from backend.graph import get_compiled_graph
 logger = config.get_logger(__name__)
 
 NODE_LABELS: dict[str, str] = {
-    "guardrail": "🛡️ Checking query...",
     "contextualize": "💭 Resolving conversation context...",
     "router": "🔀 Choosing strategy...",
     "retriever": "📂 Searching & reranking documents...",
@@ -24,6 +23,15 @@ NODE_LABELS: dict[str, str] = {
     "rewrite_query": "✏️ Refining search query...",
     "generate_answer": "✍️ Writing cited answer...",
 }
+
+
+def validate_query(query: str) -> str | None:
+    """Return a user-friendly error message for empty or oversized queries."""
+    if not query or not query.strip():
+        return "Please type a question about your documents and try again."
+    if len(query) > config.MAX_QUERY_LENGTH:
+        return f"Query is too long ({len(query):,} chars, max {config.MAX_QUERY_LENGTH:,}). Please shorten it."
+    return None
 
 
 # ── Optional LangSmith Tracing & Feedback ─────────────────────────────────────
@@ -105,8 +113,6 @@ def _build_initial_state(
         "search_query": query,
         "chat_history": chat_history or [],
         "enable_reranker": enable_reranker,
-        "guardrail_result": "",
-        "guardrail_reason": "",
         "retrieved_docs": [],
         "reranker_scores": [],
         "target_sources": [],
@@ -127,6 +133,11 @@ def stream_answer(
     enable_reranker: bool | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     """Run the graph in a background thread and yield node/token events live."""
+    validation_error = validate_query(query)
+    if validation_error:
+        yield ("error", validation_error)
+        return
+
     total_start = time.time()
     run_id = uuid.uuid4()
     run_config = build_run_config(run_id=run_id, mode="stream", enable_reranker=enable_reranker)
@@ -195,6 +206,17 @@ def get_answer(
     enable_reranker: bool | None = None,
 ) -> dict | None:
     """Synchronous non-streaming entry point."""
+    validation_error = validate_query(query)
+    if validation_error:
+        return {
+            "run_id": None,
+            "answer": validation_error,
+            "context": [],
+            "source_type": "validation",
+            "timings": {},
+            "retrieval_confidence": None,
+        }
+
     total_start = time.time()
     run_id = uuid.uuid4()
     run_config = build_run_config(run_id=run_id, mode="sync", enable_reranker=enable_reranker)

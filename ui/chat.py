@@ -12,11 +12,9 @@ BADGE_MAP = {
     "local": ("📂 Your Documents", "badge-docs"),
     "targeted_search": ("🎯 Specific Document", "badge-single"),
     "general_knowledge": ("💡 General Knowledge (not from docs)", "badge-general"),
-    "guardrail": ("🛡️ Blocked", "badge-warn"),
 }
 
 _NODE_DISPLAY_NAMES = {
-    "guardrail": "Guardrail",
     "contextualize": "Context",
     "router": "Router",
     "retriever": "Retrieve+Rerank",
@@ -75,7 +73,7 @@ def _render_latency(timings: dict, total: float) -> None:
 
 def _render_feedback_controls(msg: dict, msg_idx: int) -> None:
     run_id = msg.get("run_id")
-    if not run_id or not is_tracing_enabled() or msg.get("source_type") == "guardrail":
+    if not run_id or not is_tracing_enabled():
         return
 
     existing = msg.get("feedback")
@@ -181,6 +179,7 @@ def _handle_query(prompt: str) -> None:
     answer = ""
     meta = {}
     had_error = False
+    error_message = ""
     answer_placeholder = st.empty()
     streaming_text = ""
 
@@ -202,7 +201,8 @@ def _handle_query(prompt: str) -> None:
                 elif event_type == "meta":
                     meta = data
                 elif event_type == "error":
-                    st.error(data)
+                    error_message = str(data)
+                    st.error(error_message)
                     had_error = True
                     break
 
@@ -214,11 +214,14 @@ def _handle_query(prompt: str) -> None:
                 )
         except Exception as exc:
             logger.exception("Chat stream error")
-            st.error(f"An error occurred ({type(exc).__name__}). Please try again.")
+            error_message = f"An error occurred ({type(exc).__name__}). Please try again."
+            st.error(error_message)
             had_error = True
 
     if had_error or not answer:
-        st.session_state.messages.append({"role": "assistant", "content": answer or "No response."})
+        st.session_state.messages.append(
+            {"role": "assistant", "content": f"⚠️ {error_message}" if error_message else (answer or "No response.")}
+        )
         return
 
     source_type = meta.get("source_type", "local")

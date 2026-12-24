@@ -72,6 +72,19 @@ class TestIngestAndRetrieval(unittest.TestCase):
             provider, key, model = _get_vision_provider()
             self.assertEqual((provider, key, model), ("openai", "o-key", "gpt-4o-mini"))
 
+    def test_oversized_markdown_table_repeats_header_on_each_chunk(self):
+        header = "| Metric | Description | Target |"
+        sep = "|---|---|---|"
+        rows = [f"| Metric {i} | " + ("details " * 18) + f"| > {i}% |" for i in range(10)]
+        table = "\n".join([header, sep, *rows])
+        doc = Document(page_content=f"Intro paragraph.\n\n{table}", metadata={"source": "notes.pdf", "page": 0})
+
+        chunks = chunk_documents([doc])
+        table_chunks = [c.page_content for c in chunks if "| Metric " in c.page_content]
+        self.assertGreater(len(table_chunks), 1)
+        for tc in table_chunks:
+            self.assertTrue(tc.startswith(f"{header}\n{sep}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

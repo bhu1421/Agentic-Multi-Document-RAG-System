@@ -198,6 +198,65 @@ def load_documents(file_path: str) -> list[Document]:
         return []
 
 
+def _is_table_separator(line: str) -> bool:
+    """Return True for a Markdown table separator row like ``|---|---|``."""
+    stripped = line.strip()
+    return "|" in stripped and set(stripped) <= set("|-: ") and "---" in stripped
+
+
+def _split_markdown_table(block: str, max_chars: int) -> list[str]:
+    """Split an oversized Markdown table at row boundaries, repeating its header."""
+    lines = [ln for ln in block.splitlines() if ln.strip()]
+    if len(block) <= max_chars or len(lines) < 3 or not _is_table_separator(lines[1]):
+        return [block]
+
+    header = f"{lines[0]}\n{lines[1]}"
+    chunks: list[str] = []
+    current_rows: list[str] = []
+    current_len = len(header)
+
+    for row in lines[2:]:
+        added_len = len(row) + 1
+        if current_rows and current_len + added_len > max_chars:
+            chunks.append(header + "\n" + "\n".join(current_rows))
+            current_rows = [row]
+            current_len = len(header) + added_len
+        else:
+            current_rows.append(row)
+            current_len += added_len
+
+    if current_rows:
+        chunks.append(header + "\n" + "\n".join(current_rows))
+    return chunks
+
+
+def _split_preserving_tables(doc: Document, splitter: RecursiveCharacterTextSplitter) -> list[Document]:
+    """Split text normally while keeping Markdown table headers on every table chunk."""
+    blocks = doc.page_content.split("\n\n")
+    out: list[Document] = []
+    text_buffer: list[str] = []
+
+    def _flush_buffer() -> None:
+        if text_buffer:
+            joined = "\n\n".join(text_buffer).strip()
+            text_buffer.clear()
+            if joined:
+                out.extend(splitter.split_documents([Document(page_content=joined, metadata=dict(doc.metadata))]))
+
+    for block in blocks:
+        lines = [ln for ln in block.splitlines() if ln.strip()]
+        is_table = len(lines) >= 2 and "|" in lines[0] and _is_table_separator(lines[1])
+        if is_table:
+            _flush_buffer()
+            for part in _split_markdown_table(block, config.CHUNK_SIZE):
+                out.append(Document(page_content=part, metadata=dict(doc.metadata)))
+        else:
+            text_buffer.append(block)
+
+    _flush_buffer()
+    return out
+
+
 def chunk_documents(documents: list[Document]) -> list[Document]:
     """Split documents into chunks with page numbers and deterministic IDs.
 
@@ -227,9 +286,12 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
 
         if file_type == "md":
             md_docs = md_splitter.split_text(doc.page_content)
-            chunks = base_splitter.split_documents(md_docs)
-            for chunk in chunks:
-                chunk.metadata.update(doc.metadata)
+            chunks = []
+            for md_doc in md_docs:
+                md_doc.metadata.update(doc.metadata)
+                chunks.extend(_split_preserving_tables(md_doc, base_splitter))
+        elif file_type == "pdf":
+            chunks = _split_preserving_tables(doc, base_splitter)
         elif file_type == "csv":
             chunks = [doc]
         else:

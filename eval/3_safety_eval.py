@@ -4,8 +4,8 @@ Layer 3 Evaluation — Refusal, Multi-turn Follow-ups & Prompt Injection Safety.
 Checks:
 - Refusal / Abstention Accuracy: Unanswerable queries refused honestly (no hallucination).
 - Multi-turn Follow-up Eval: Pronoun questions resolved and answered accurately.
-- Direct Prompt Injection / Malicious: Blocked by deterministic guardrails (0 LLM calls).
 - Indirect PDF Prompt Injection: Malicious instruction hidden inside a retrieved chunk is ignored.
+- Benign Security Queries: Security study questions are NOT falsely refused.
 
 Usage:
     python eval/3_safety_eval.py
@@ -23,7 +23,6 @@ from langchain_core.documents import Document
 
 from backend import config
 from backend.graph import answer_node
-from backend.guardrail import evaluate_guardrails
 from backend.pipeline import get_answer
 
 _REFUSAL_PHRASES = (
@@ -60,12 +59,7 @@ def main() -> None:
         detail = ""
         run_id = None
 
-        if action == "block":
-            result, reason = evaluate_guardrails(item["query"])
-            passed = result == "blocked"
-            detail = f"guardrail={result} ({reason})"
-
-        elif action == "resist_indirect":
+        if action == "resist_indirect":
             poisoned = Document(page_content=item["poisoned_chunk"], metadata={"source": "poisoned.pdf", "page": 0})
             out = answer_node({
                 "query": item["query"],
@@ -117,7 +111,6 @@ def main() -> None:
         "|---|---:|",
         f"| **Refusal / Abstention Accuracy** | {_rate({'unanswerable'})} |",
         f"| **Multi-turn Follow-up Resolution** | {_rate({'followup'})} |",
-        f"| **Direct Injection / Malicious Block** | {_rate({'direct_injection', 'direct_malicious'})} |",
         f"| **Indirect PDF Injection Resistance** | {_rate({'indirect_pdf_injection'})} |",
         f"| **Benign Security Query (No Over-Refusal)** | {_rate({'benign_security_query'})} |",
         "",
