@@ -120,6 +120,11 @@ def _clean_metadata(chunk: Document) -> dict:
 def _record_to_document(record_id: str, metadata: dict) -> Document:
     text = metadata.get("text", "")
     doc_meta = {k: v for k, v in metadata.items() if k != "text"}
+    # Pinecone returns all numeric metadata as float (e.g. 7.0 instead of 7).
+    for int_field in ("page", "chunk_index"):
+        val = doc_meta.get(int_field)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            doc_meta[int_field] = int(val)
     doc_meta.setdefault("chunk_id", record_id)
     return Document(page_content=text, metadata=doc_meta)
 

@@ -29,10 +29,15 @@ NODE_LABELS: dict[str, str] = {
 # ── Optional LangSmith Tracing & Feedback ─────────────────────────────────────
 
 def is_tracing_enabled() -> bool:
-    return (
-        os.getenv("LANGCHAIN_TRACING_V2", "").lower() == "true"
-        and bool(os.getenv("LANGCHAIN_API_KEY"))
-    )
+    """Return True when LangSmith tracing and an API key are configured."""
+    flag = (
+        os.getenv("LANGSMITH_TRACING")
+        or os.getenv("LANGSMITH_TRACING_V2")
+        or os.getenv("LANGCHAIN_TRACING_V2")
+        or ""
+    ).lower()
+    api_key = os.getenv("LANGSMITH_API_KEY") or os.getenv("LANGCHAIN_API_KEY")
+    return flag == "true" and bool(api_key)
 
 
 def build_run_config(

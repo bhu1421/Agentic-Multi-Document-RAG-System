@@ -81,6 +81,16 @@ class TestPineconeVectorDB(unittest.TestCase):
         fake_index.delete.assert_called_once_with(filter={"source": {"$eq": "resume.pdf"}})
         fake_index.upsert.assert_called_once()
 
+    def test_record_to_document_casts_pinecone_float_fields_to_int(self):
+        doc = vectordb._record_to_document(
+            "p1:2",
+            {"text": "hi", "source": "a.pdf", "page": 7.0, "chunk_index": 2.0, "parent_id": "p1"},
+        )
+        self.assertIs(type(doc.metadata["page"]), int)
+        self.assertIs(type(doc.metadata["chunk_index"]), int)
+        self.assertEqual(doc.metadata["page"], 7)
+        self.assertEqual(doc.metadata["chunk_index"], 2)
+
     def test_clear_all_data_keeps_local_files_when_pinecone_clear_fails(self):
         with patch.object(vectordb, "clear_index", side_effect=RuntimeError("offline")), \
              patch("backend.vectordb.shutil.rmtree") as mock_rmtree:

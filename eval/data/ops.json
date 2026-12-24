@@ -1,0 +1,14 @@
+[
+  {"id": 1, "complexity": "easy", "query": "Hello, how are you?"},
+  {"id": 2, "complexity": "easy", "query": "What is gradient descent?"},
+  {"id": 3, "complexity": "easy", "query": "What is 25% of 80?"},
+  {"id": 4, "complexity": "medium", "query": "In the Zomato example, what problem is being solved?"},
+  {"id": 5, "complexity": "medium", "query": "What does strict_mode=True enforce in DeepEval GEval?"},
+  {"id": 6, "complexity": "medium", "query": "What is the exam paper analogy for eval harnesses?"},
+  {"id": 7, "complexity": "medium", "query": "what Slack alert thresholds were set in the monitoring demo?"},
+  {"id": 8, "complexity": "complex", "query": "Compare Model Evals and Application Evals from the table including guiding question, goal, and who runs them."},
+  {"id": 9, "complexity": "complex", "query": "Explain Contextual Precision Case A vs Case B and why combining metrics into one score can hide regressions."},
+  {"id": 10, "complexity": "complex", "query": "Summarize the eval_latency.py live demo results (P50, P95, TTFT) and explain why failures must be tracked separately from latency."},
+  {"id": 11, "complexity": "long_synthesis", "query": "Give a concise study cheat-sheet covering MMLU, AGIEval, and the custom model eval findings (Kimi K3, Grok 4.5, Claude Sonnet 5)."},
+  {"id": 12, "complexity": "long_synthesis", "query": "Explain how online monitoring works end-to-end: captured signals, dashboards, sampling for LLM-judge, and alert caveats."}
+]

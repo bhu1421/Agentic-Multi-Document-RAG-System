@@ -56,7 +56,7 @@ GUARDRAIL_MAX_QUERY_LENGTH: int = 5000
 
 # ── Query Rewriting & Refusal ─────────────────────────────────────────────────
 RETRIEVAL_CONFIDENCE_THRESHOLD: float = 0.35  # Below this → rewrite & retry once
-RETRIEVAL_REFUSAL_THRESHOLD: float = 0.15     # Still below this → refuse instead of guessing
+RETRIEVAL_REFUSAL_THRESHOLD: float = 0.05     # Tuned on real-PDF eval: unanswerables scored 0.00–0.03
 MAX_RETRIEVAL_ATTEMPTS: int = 1
 
 

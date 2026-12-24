@@ -79,7 +79,7 @@ Open `http://localhost:8501`. The Pinecone serverless index (`study-assistant`, 
 
 ### Optional LangSmith Tracing & Feedback
 
-Set `LANGCHAIN_API_KEY` and `LANGCHAIN_TRACING_V2=true` in `.env` to trace runs and enable `👍` / `👎` feedback buttons below answers.
+Set `LANGSMITH_API_KEY` and `LANGSMITH_TRACING=true` in `.env` to trace runs and enable `👍` / `👎` feedback buttons below answers.
 
 ---
 

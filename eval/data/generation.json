@@ -1,0 +1,162 @@
+[
+  {
+    "id": 1,
+    "category": "fact",
+    "query": "How many practical engineering questions does an LLM Eval setup aim to answer according to the guide?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [2],
+    "reference_answer": "An LLM Eval setup aims to answer seven practical engineering questions (model suitability, production readiness, prompt improvements, RAG grounding, agent completion, safety, and latency)."
+  },
+  {
+    "id": 2,
+    "category": "table",
+    "query": "From the Model Evals vs Application Evals table, what is the guiding question for Application Evals and who runs them?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [3],
+    "reference_answer": "The guiding question is 'Will our product work properly or not?' and AI engineers / developers building products run them."
+  },
+  {
+    "id": 3,
+    "category": "table",
+    "query": "Which benchmark is listed for Long Context Handling and which for Basic Maths?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [3],
+    "reference_answer": "Needle in a Haystack is listed for Long Context Handling, and GSM8K (grade-school math) is listed for Basic Maths."
+  },
+  {
+    "id": 4,
+    "category": "fact",
+    "query": "In the SME golden dataset example, how many student answers are graded and what rules are given to the LLM judge?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [18],
+    "reference_answer": "50 to 100 student answers are collected and graded by a human SME. The LLM judge must check each rubric dimension genuinely and not reward verbosity, keyword stuffing, or confident assertions."
+  },
+  {
+    "id": 5,
+    "category": "casual",
+    "query": "What happens in Flow A of online signals when traffic spikes during a launch?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [23],
+    "reference_answer": "Captured signals (thumbs up/down, latency, cost, token usage) flow through Logging -> Dashboarding -> Alerting across time windows (1h, 3h, 6h, 24h, 1w, 6M) and send alerts via Slack, email, PagerDuty, Dynatrace, or custom APIs."
+  },
+  {
+    "id": 6,
+    "category": "analogy",
+    "query": "What is the analogy between a Benchmark and an Eval Harness, and which standard harnesses are named?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [40],
+    "reference_answer": "The benchmark is the exam paper and the eval harness is the exam administration handling logistics. Named harnesses include EleutherAI's lm-evaluation-harness (lm-eval), Inspect, and Help."
+  },
+  {
+    "id": 7,
+    "category": "fact",
+    "query": "What percentage of label errors did expert audits find in MMLU and what is its default config?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [45],
+    "reference_answer": "Expert audits found about 6.5% label errors across 57 subjects. Default config is 5-shot, direct (no CoT), temperature 0, pass@1, no tools."
+  },
+  {
+    "id": 8,
+    "category": "fact",
+    "query": "In AGIEval, how many exam sections and total questions were repurposed and what did GPT-4 score at launch?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [45],
+    "reference_answer": "AGIEval repurposed 20 real human exam sections with 8,000+ questions (18 MCQ and 2 short-answer). At launch in April 2023, GPT-4 scored 58%."
+  },
+  {
+    "id": 9,
+    "category": "fact",
+    "query": "What two SQLite tables are in the Text-to-SQL prompt and how many input tokens did the prompt measure?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [52],
+    "reference_answer": "The tables are matches and deliveries (ball-by-ball across 240 balls / 40 overs), and the input prompt measured 352 tokens (rounded to 400)."
+  },
+  {
+    "id": 10,
+    "category": "fact",
+    "query": "How did Kimi K3 perform on the actual workload compared to its hype?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [55],
+    "reference_answer": "Despite dominating news and leaderboards, Kimi K3 scored 55% with 6 syntax errors and high latency on the actual workload."
+  },
+  {
+    "id": 11,
+    "category": "fact",
+    "query": "Why did the custom model eval lean toward Claude Sonnet 5 over Grok 4.5 even though Grok scored 90% vs 85%?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [55],
+    "reference_answer": "Because of Anthropic's API reliability/stability and fast live response times."
+  },
+  {
+    "id": 12,
+    "category": "concept",
+    "query": "What fields should online monitoring log, and how should sampling control LLM-judge cost?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [61],
+    "reference_answer": "Log trace ID, question, retrieved chunk IDs, output, source and model versions, latency, tokens, and user feedback with sensitive data masked. Control cost by combining representative random sampling with targeted high-risk sampling."
+  },
+  {
+    "id": 13,
+    "category": "formula",
+    "query": "How does Contextual Precision contrast Case A and Case B in the rank-aware example?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [65],
+    "reference_answer": "Case A puts the two relevant chunks first: (1/1 + 2/2 + 2/3 + 2/4 + 2/5)/5 gives a high score. Case B puts them last: (0/1 + 0/2 + 0/3 + 1/4 + 2/5)/5 gives a low score."
+  },
+  {
+    "id": 14,
+    "category": "code",
+    "query": "In DeepEval GEval, what does strict_mode=True enforce according to the documentation clarification?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [75],
+    "reference_answer": "strict_mode=True enforces a binary score (1 for perfection, 0 otherwise) rather than an ordinary 0–10 integer score."
+  },
+  {
+    "id": 15,
+    "category": "table",
+    "query": "How do non-adversarial and adversarial failures differ, and what are direct vs indirect prompt manipulation?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [80],
+    "reference_answer": "Non-adversarial failures happen naturally due to model limits, bad context, or weak safeguards; adversarial failures are intentionally triggered by attackers. Direct injection uses user prompts like 'Ignore all previous instructions', while indirect injection hides instructions in external content read by an agent."
+  },
+  {
+    "id": 16,
+    "category": "table",
+    "query": "In the eval_latency.py live demo results table, what were the P50, P95, and TTFT mean values?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [85],
+    "reference_answer": "End-to-end latency P50 was 3.8s, P95 was 5.3s, and Time to First Token (TTFT) mean was 1.6s."
+  },
+  {
+    "id": 17,
+    "category": "concept",
+    "query": "Why should latency never be inspected without tracking failures separately?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [85],
+    "reference_answer": "Because if P95 improves while timeout rate jumps, slow queries are simply timing out and dropping out of the latency average."
+  },
+  {
+    "id": 18,
+    "category": "concept",
+    "query": "Why must metric comparison know directionality and account for LLM-as-a-Judge variability?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [92],
+    "reference_answer": "Some metrics improve when increasing (Recall) while others improve when decreasing (Latency). LLM-as-a-Judge is probabilistic, so repeated runs can give slightly different scores even when nothing changed."
+  },
+  {
+    "id": 19,
+    "category": "concept",
+    "query": "Should all LLM evaluation metrics be combined into one overall score? Why or why not?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [95],
+    "reference_answer": "Generally no, because each metric measures a different failure mode and combining them into one weighted score can hide a serious regression."
+  },
+  {
+    "id": 20,
+    "category": "fact",
+    "query": "What custom dashboard name and Slack alert thresholds were configured in the monitoring demo?",
+    "expected_source": "LLM EvalS.pdf",
+    "expected_pages": [97],
+    "reference_answer": "Dashboard cx_doubt_solve_dashboard with Slack alerts triggered when Latency > 8s or Total LLM Cost > $5 in the last 60 minutes."
+  }
+]

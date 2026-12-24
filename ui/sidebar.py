@@ -150,10 +150,10 @@ def render_sidebar() -> None:
         # ── Observability ─────────────────────────────────────────────────────
         st.markdown("#### 🔭 LangSmith")
         if is_tracing_enabled():
-            project = os.getenv("LANGCHAIN_PROJECT", "Study_Assistant")
+            project = os.getenv("LANGSMITH_PROJECT") or os.getenv("LANGCHAIN_PROJECT") or "Study_Assistant"
             st.caption(f"✅ Tracing active (`{project}`)")
         else:
-            st.caption("⏸️ Set `LANGCHAIN_TRACING_V2=true` in `.env` to trace.")
+            st.caption("⏸️ Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env` to trace.")
 
         st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
 

@@ -62,7 +62,7 @@ class TestPipelineAndObservability(unittest.TestCase):
             "query": "What is my favorite color?",
             "chat_history": [],
             "retrieved_docs": [Document(page_content="unrelated text", metadata={"source": "notes.md"})],
-            "retrieval_confidence": 0.05,
+            "retrieval_confidence": 0.02,
             "source_type": "local",
             "token_queue": q,
             "timings": {},
@@ -101,9 +101,9 @@ class TestPipelineAndObservability(unittest.TestCase):
         self.assertEqual(captured_config.get("run_name"), "study_assistant")
 
     def test_tracing_and_feedback_helpers(self):
-        with patch.dict(os.environ, {"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "k"}, clear=False):
+        with patch.dict(os.environ, {"LANGSMITH_TRACING": "true", "LANGSMITH_API_KEY": "k"}, clear=True):
             self.assertTrue(pipeline.is_tracing_enabled())
-        with patch.dict(os.environ, {"LANGCHAIN_TRACING_V2": "false", "LANGCHAIN_API_KEY": "k"}, clear=False):
+        with patch.dict(os.environ, {"LANGSMITH_TRACING": "false", "LANGSMITH_API_KEY": "k"}, clear=True):
             self.assertFalse(pipeline.is_tracing_enabled())
 
         run_id = str(uuid.uuid4())
