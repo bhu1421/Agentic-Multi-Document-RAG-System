@@ -16,7 +16,7 @@ Built around **three things that actually matter** for document Q&A:
 ├── app.py                   # Streamlit entry point
 ├── backend/
 │   ├── config.py            # Settings, logger, device detection, Groq LLM factory
-│   ├── ingest.py            # Load & chunk PDF / TXT / MD / CSV files
+│   ├── ingest.py            # Load & chunk PDF (Markdown tables + optional vision), TXT, MD, CSV
 │   ├── vectordb.py          # Pinecone Serverless CRUD, source manifest, reset
 │   ├── retrieval.py         # O(1) neighbor chunk fetch & fast CPU reranking
 │   ├── guardrail.py         # Deterministic safety checks (0 LLM calls)
@@ -77,6 +77,10 @@ docker compose up -d --build
 
 Open `http://localhost:8501`. The Pinecone serverless index (`study-assistant`, dim `384`, cosine) is created automatically on first upload.
 
+### Optional Vision Captioning (Diagrams, Images & Scanned PDFs)
+
+PDF tables and headings are extracted locally via `pymupdf4llm` with no extra API key. To also transcribe diagrams, embedded images, or scanned pages once at upload time, set either `GEMINI_API_KEY` (default `gemini-2.5-flash`) or `OPENAI_API_KEY` (default `gpt-4o-mini`) in `.env`.
+
 ### Optional LangSmith Tracing & Feedback
 
 Set `LANGSMITH_API_KEY` and `LANGSMITH_TRACING=true` in `.env` to trace runs and enable `👍` / `👎` feedback buttons below answers.
@@ -87,7 +91,7 @@ Set `LANGSMITH_API_KEY` and `LANGSMITH_TRACING=true` in `.env` to trace runs and
 
 ```bash
 python -m unittest discover -s tests -v
-python eval/retrieval_eval.py
+python eval/1_retrieval_eval.py
 ```
 
 ---
@@ -95,5 +99,5 @@ python eval/retrieval_eval.py
 ## Known Limitations
 
 - **Single-user local library manifest**: Indexed filenames are tracked in `uploaded_docs/.sources.json` for fast UI display without burning Pinecone read units; deleting vectors directly in the Pinecone dashboard won't update that file automatically.
-- **PDF layout parsing**: Uses `PyMuPDFLoader`; complex multi-column tables may lose formatting.
-- **Small synthetic eval**: `eval/retrieval_dataset.json` covers 10 short docs / 12 queries for fast offline checks.
+- **PDF layout parsing**: Stage 1 (`pymupdf4llm`) preserves Markdown tables and headings locally; visual/scanned pages are only captioned when a vision key (`GEMINI_API_KEY` or `OPENAI_API_KEY`) is set.
+- **Real-PDF 4-layer eval**: `eval/data/` covers 82 real-world cases on a 98-page PDF (`1_retrieval_eval.py` through `4_ops_eval.py`).

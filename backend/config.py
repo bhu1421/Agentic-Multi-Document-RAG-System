@@ -24,13 +24,20 @@ EMBEDDING_DIM: int = 384
 RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # Fast ~80MB CPU cross-encoder
 DEFAULT_ENABLE_RERANKER: bool = True
 
-# ── Chunking ──────────────────────────────────────────────────────────────────
+# ── Chunking & Multimodal PDF Ingestion ───────────────────────────────────────
 CHUNK_SIZE: int = 800
 CHUNK_OVERLAP: int = 150
+VISION_MODEL: str = os.getenv("VISION_MODEL", "")              # Auto: gemini-2.5-flash or gpt-4o-mini
+VISION_BASE_URL: str = os.getenv("VISION_BASE_URL", "https://api.openai.com/v1")
+VISION_MIN_TEXT_CHARS: int = 100                               # Low-text pages trigger captioning
+VISION_RENDER_DPI: int = 150                                   # PNG render resolution for diagrams
+VISION_MAX_PAGES_PER_PDF: int = 20                             # Guard against huge scanned PDFs
+VISION_TIMEOUT_SECONDS: int = 45
 
 # ── Retrieval ─────────────────────────────────────────────────────────────────
 TOP_K: int = 15                # Candidate chunks queried from Pinecone
-MAX_RERANKED: int = 6          # Final grounded chunks passed to the LLM
+MAX_RERANKED: int = 4          # Final grounded chunks passed to the LLM (tuned via eval)
+MIN_CHUNK_SCORE: float = 0.35  # Drop reranked noise below this sigmoid score (always keep top 1)
 MAX_PARENTS: int = 5           # Max documents/pages expanded around matched chunks
 MAX_EXPANDED_CHUNKS: int = 30  # Cap after neighbor expansion before reranking
 NEIGHBOR_WINDOW: int = 1       # Neighbor chunks fetched on each side of a match

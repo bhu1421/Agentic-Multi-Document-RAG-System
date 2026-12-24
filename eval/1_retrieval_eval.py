@@ -24,7 +24,7 @@ from common import (
 )
 
 from backend import config
-from backend.retrieval import add_neighbor_chunks, get_reranker
+from backend.retrieval import add_neighbor_chunks, get_reranker, select_top_chunks
 from backend.vectordb import query_similar
 
 
@@ -84,9 +84,7 @@ def main() -> None:
         raw_docs = query_similar(item["query"], top_k=config.TOP_K)
         expanded = add_neighbor_chunks(raw_docs)
         scores = reranker.score([[item["query"], d.page_content] for d in expanded]) if expanded else []
-        top_docs = [
-            d for d, _ in sorted(zip(expanded, scores), key=lambda p: p[1], reverse=True)
-        ][: config.MAX_RERANKED]
+        top_docs, _ = select_top_chunks(expanded, scores)
         elapsed_ms = (time.time() - t0) * 1000
         latencies_ms.append(elapsed_ms)
 

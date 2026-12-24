@@ -3,6 +3,7 @@ Vector search post-processing: O(1) neighbor chunk fetch and fast CPU reranking.
 """
 
 import functools
+import math
 import time
 
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
@@ -31,6 +32,32 @@ def get_reranker() -> HuggingFaceCrossEncoder:
     )
     logger.info("[Cache] Reranker loaded in %.1fs", time.time() - t)
     return model
+
+
+def _sigmoid(score: float) -> float:
+    return 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, float(score)))))
+
+
+def select_top_chunks(
+    docs: list[Document],
+    scores: list[float],
+    max_k: int = config.MAX_RERANKED,
+    min_score: float = config.MIN_CHUNK_SCORE,
+) -> tuple[list[Document], list[float]]:
+    """Rank chunks by cross-encoder score and drop low-relevance noise.
+
+    Always keeps at least the top-1 chunk so downstream refusal logic can
+    inspect its confidence score cleanly.
+    """
+    if not docs:
+        return [], []
+
+    ranked = sorted(zip(docs, scores), key=lambda pair: pair[1], reverse=True)[:max_k]
+    kept = [(doc, float(score)) for doc, score in ranked if _sigmoid(score) >= min_score]
+    if not kept:
+        doc, score = ranked[0]
+        kept = [(doc, float(score))]
+    return [doc for doc, _ in kept], [score for _, score in kept]
 
 
 def _reading_order_key(doc: Document) -> tuple[str, int, int]:

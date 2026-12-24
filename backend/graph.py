@@ -35,7 +35,7 @@ from backend.query import (
     route_after_evaluation,
     route_query,
 )
-from backend.retrieval import add_neighbor_chunks, get_reranker, should_use_reranker
+from backend.retrieval import add_neighbor_chunks, get_reranker, select_top_chunks, should_use_reranker
 from backend.vectordb import get_indexed_sources, is_pinecone_configured, query_similar
 
 logger = config.get_logger(__name__)
@@ -202,12 +202,12 @@ def retriever_node(state: ChatState) -> dict:
 
     reranker = get_reranker()
     scores = reranker.score([[search_query, doc.page_content] for doc in expanded_docs])
-    top_pairs = sorted(zip(expanded_docs, scores), key=lambda pair: pair[1], reverse=True)[: config.MAX_RERANKED]
+    top_docs, top_scores = select_top_chunks(expanded_docs, scores)
 
-    logger.info("[Retriever] Reranked %d → top %d in %.2fs", len(expanded_docs), len(top_pairs), time.time() - t)
+    logger.info("[Retriever] Kept %d/%d chunks after rerank + noise filter in %.2fs", len(top_docs), len(expanded_docs), time.time() - t)
     return {
-        "retrieved_docs": [doc for doc, _ in top_pairs],
-        "reranker_scores": [float(score) for _, score in top_pairs],
+        "retrieved_docs": top_docs,
+        "reranker_scores": top_scores,
         "source_type": source_type,
         "timings": {**state.get("timings", {}), "retriever": round(time.time() - t, 2)},
     }

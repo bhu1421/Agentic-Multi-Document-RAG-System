@@ -12,8 +12,10 @@ langsmith==0.1.77
 pinecone==7.3.0
 sentence-transformers==3.0.0
 
-# ── Document Loading (PDF, TXT, MD, CSV) ──────────────────────────
-pymupdf==1.24.4
+# ── Document Loading (PDF Markdown tables + vision, TXT, MD, CSV) ─
+pymupdf==2.3
+pymupdf4llm==2.3
+requests==2.34.2
 
 # ── App & Validation ──────────────────────────────────────────────
 streamlit==1.35.0

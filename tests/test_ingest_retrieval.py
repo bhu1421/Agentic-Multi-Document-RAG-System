@@ -1,8 +1,11 @@
+import os
 import unittest
+from unittest.mock import patch
+
 from langchain_core.documents import Document
 
-from backend.ingest import chunk_documents
-from backend.retrieval import _reading_order_key, add_neighbor_chunks
+from backend.ingest import _get_vision_provider, _needs_vision, chunk_documents
+from backend.retrieval import _reading_order_key, add_neighbor_chunks, select_top_chunks
 
 
 class TestIngestAndRetrieval(unittest.TestCase):
@@ -42,6 +45,32 @@ class TestIngestAndRetrieval(unittest.TestCase):
         expanded = add_neighbor_chunks(matched, fetch_fn=fake_fetch, neighbor_window=1)
         self.assertEqual(fetched_ids, ["bigdoc:149", "bigdoc:151"])
         self.assertEqual([d.metadata["chunk_index"] for d in expanded], [149, 150, 151])
+
+    def test_select_top_chunks_filters_noise_and_keeps_top_one_fallback(self):
+        docs = [Document(page_content=f"d{i}") for i in range(5)]
+        kept, kept_scores = select_top_chunks(docs, [3.0, 1.0, -2.0, -5.0, -6.0], max_k=4, min_score=0.35)
+        self.assertEqual([d.page_content for d in kept], ["d0", "d1"])
+        self.assertEqual(kept_scores, [3.0, 1.0])
+
+        # Even when all scores are below min_score, top-1 is kept for downstream refusal scoring.
+        fallback_docs, fallback_scores = select_top_chunks(docs[:2], [-4.0, -6.0], max_k=4, min_score=0.35)
+        self.assertEqual([d.page_content for d in fallback_docs], ["d0"])
+        self.assertEqual(fallback_scores, [-4.0])
+
+    def test_needs_vision_flags_images_and_low_text_pages(self):
+        self.assertTrue(_needs_vision("long text " * 30, image_count=1))
+        self.assertTrue(_needs_vision("short", image_count=0))
+        self.assertFalse(_needs_vision("normal page text " * 20, image_count=0))
+
+    def test_get_vision_provider_detects_gemini_openai_or_none(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(_get_vision_provider())
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "g-key"}, clear=True):
+            provider, key, model = _get_vision_provider()
+            self.assertEqual((provider, key, model), ("gemini", "g-key", "gemini-2.5-flash"))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "o-key"}, clear=True):
+            provider, key, model = _get_vision_provider()
+            self.assertEqual((provider, key, model), ("openai", "o-key", "gpt-4o-mini"))
 
 
 if __name__ == "__main__":
