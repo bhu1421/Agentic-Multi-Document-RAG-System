@@ -9,26 +9,50 @@ Built around **three things that actually matter** for document Q&A:
 
 ---
 
+## Project Structure
+
+```text
+.
+├── app.py                   # Streamlit entry point
+├── backend/
+│   ├── config.py            # Settings, logger, device detection, Groq LLM factory
+│   ├── ingest.py            # Load & chunk PDF / TXT / MD / CSV files
+│   ├── vectordb.py          # Pinecone Serverless CRUD, source manifest, reset
+│   ├── retrieval.py         # O(1) neighbor chunk fetch & fast CPU reranking
+│   ├── guardrail.py         # Deterministic safety checks (0 LLM calls)
+│   ├── query.py             # Router, relevance scoring, and query rewriting
+│   ├── graph.py             # ChatState & LangGraph workflow
+│   └── pipeline.py          # Live streaming, sync runner, LangSmith feedback
+├── ui/
+│   ├── chat.py              # Chat UI, citations, relevance bar, feedback
+│   ├── sidebar.py           # Upload, reranker toggle, library management
+│   └── style.py             # Custom CSS
+├── eval/                    # Router & offline retrieval benchmarks
+└── tests/                   # 4 grouped unit test files
+```
+
+---
+
 ## Architecture
 
 ```text
 Streamlit UI (app.py, ui/)
    │
-   ├── Ingestion: loader.py → chunker.py ({parent_id}:{chunk_index}) → vectordb.py (Pinecone)
+   ├── Ingestion: ingest.py (load → chunk) → vectordb.py (Pinecone)
    │
-   └── Chat (LangGraph, compiled once, streamed live)
+   └── Chat (pipeline.py → graph.py, streamed live)
          START → guardrail (deterministic, 0 LLM calls) ──(blocked)──► END
                       │
                 contextualize  (only when chat_history is non-empty)
                       │
-                   router
+                   router (query.py)
                 ┌─────┴─────┐
                 ▼           ▼
             retriever   generate_answer (general_knowledge)
      (Pinecone query + O(1) ±1 neighbor fetch + CPU rerank)
                 │
                 ▼
-         evaluate_retrieval (reuses reranker logits)
+         evaluate_retrieval (query.py, reuses reranker logits)
            ├──(low)──► rewrite_query ──► retriever (max 1 retry)
            └─(ok)───► generate_answer (strict inline [file, p.X] citations) ──► END
 ```

@@ -1,14 +1,12 @@
 import os
-import uuid
 
 import streamlit as st
 
-from backend.logger import get_logger
-from backend.observability import is_tracing_enabled, submit_feedback
-from backend.rag import NODE_LABELS
-from backend.utils import has_indexed_data
+from backend import config
+from backend.pipeline import NODE_LABELS, is_tracing_enabled, submit_feedback
+from backend.vectordb import has_indexed_data
 
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
 
 BADGE_MAP = {
     "local": ("📂 Your Documents", "badge-docs"),
@@ -105,9 +103,9 @@ def _render_sources(docs: list) -> None:
         for i, doc in enumerate(docs):
             src = os.path.basename(str(doc.metadata.get("source", "Unknown")))
             page = doc.metadata.get("page")
-            page_label = f" · p.{page + 1}" if isinstance(page, int) else ""
+            citation = f"{src}, p.{page + 1}" if isinstance(page, int) else src
             section = f" · §{doc.metadata['section']}" if doc.metadata.get("section") else ""
-            st.caption(f"**[{src}{', p.' + str(page + 1) if isinstance(page, int) else ''}]**{page_label}{section}")
+            st.caption(f"**[{citation}]**{section}")
             st.text(doc.page_content[:350] + ("..." if len(doc.page_content) > 350 else ""))
             if i < len(docs) - 1:
                 st.markdown("---")
@@ -123,8 +121,6 @@ def render_chat_interface() -> None:
     )
     st.markdown(subtitle, unsafe_allow_html=True)
 
-    if "session_id" not in st.session_state:
-        st.session_state.session_id = str(uuid.uuid4())
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
@@ -177,10 +173,9 @@ def render_chat_interface() -> None:
 
 
 def _handle_query(prompt: str) -> None:
-    from backend.rag import stream_answer
+    from backend.pipeline import stream_answer
 
     chat_history = st.session_state.messages[:-1]
-    session_id = st.session_state.session_id
     enable_reranker = st.session_state.get("enable_reranker", None)
 
     answer = ""
@@ -194,7 +189,6 @@ def _handle_query(prompt: str) -> None:
             for event_type, data in stream_answer(
                 query=prompt,
                 chat_history=chat_history,
-                session_id=session_id,
                 enable_reranker=enable_reranker,
             ):
                 if event_type == "node":

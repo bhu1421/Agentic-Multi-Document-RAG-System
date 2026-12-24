@@ -1,8 +1,15 @@
 """
-Central configuration for the Personal Document & Study Assistant.
+Central settings, logging, compute-device detection, and Groq LLM factory.
 """
 
+import functools
+import logging
 import os
+import sys
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ── LLM ───────────────────────────────────────────────────────────────────────
 LLM_MODEL: str = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
@@ -37,7 +44,6 @@ PINECONE_API_KEY: str = os.getenv("PINECONE_API_KEY", "")
 PINECONE_INDEX_NAME: str = os.getenv("PINECONE_INDEX_NAME", "study-assistant")
 PINECONE_CLOUD: str = os.getenv("PINECONE_CLOUD", "aws")
 PINECONE_REGION: str = os.getenv("PINECONE_REGION", "us-east-1")
-PINECONE_NAMESPACE: str = os.getenv("PINECONE_NAMESPACE", "library")
 PINECONE_UPSERT_BATCH_SIZE: int = 100
 
 # ── Local File Staging ────────────────────────────────────────────────────────
@@ -48,6 +54,61 @@ MAX_FILE_SIZE_MB: int = 50
 # ── Guardrail (deterministic checks only — zero extra LLM calls) ──────────────
 GUARDRAIL_MAX_QUERY_LENGTH: int = 5000
 
-# ── Query Rewriting ───────────────────────────────────────────────────────────
-RETRIEVAL_CONFIDENCE_THRESHOLD: float = 0.35
+# ── Query Rewriting & Refusal ─────────────────────────────────────────────────
+RETRIEVAL_CONFIDENCE_THRESHOLD: float = 0.35  # Below this → rewrite & retry once
+RETRIEVAL_REFUSAL_THRESHOLD: float = 0.15     # Still below this → refuse instead of guessing
 MAX_RETRIEVAL_ATTEMPTS: int = 1
+
+
+# ── Shared Helpers ────────────────────────────────────────────────────────────
+
+def get_logger(name: str) -> logging.Logger:
+    """Return a module-level stdout logger with a consistent format."""
+    logger = logging.getLogger(name)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(
+            logging.Formatter(
+                fmt="%(asctime)s | %(levelname)-8s | %(name)-24s | %(message)s",
+                datefmt="%H:%M:%S",
+            )
+        )
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+    return logger
+
+
+def get_device() -> str:
+    """Return the best available compute device for local HF models."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return "mps"
+    except ImportError:
+        pass
+    return "cpu"
+
+
+@functools.lru_cache(maxsize=4)
+def get_llm(
+    model_name: str = LLM_MODEL,
+    temperature: float = LLM_TEMPERATURE,
+):
+    """Return a cached Groq chat model instance."""
+    from langchain_groq import ChatGroq
+
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise ValueError("GROQ_API_KEY is not set. Copy .env.example to .env and add your key.")
+
+    return ChatGroq(
+        api_key=api_key,
+        model_name=model_name,
+        temperature=temperature,
+        request_timeout=LLM_REQUEST_TIMEOUT,
+        max_retries=LLM_MAX_RETRIES,
+    )

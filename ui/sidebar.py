@@ -5,12 +5,17 @@ from pathlib import Path
 import streamlit as st
 
 from backend import config
-from backend.logger import get_logger
-from backend.observability import is_tracing_enabled
-from backend.utils import clear_all_data, has_indexed_data
-from backend.vectordb import add_documents, delete_source, get_indexed_sources, is_pinecone_configured
+from backend.pipeline import is_tracing_enabled
+from backend.vectordb import (
+    add_documents,
+    clear_all_data,
+    delete_source,
+    get_indexed_sources,
+    has_indexed_data,
+    is_pinecone_configured,
+)
 
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
 
 DATA_DIR = Path(config.UPLOAD_DIR)
 MAX_FILE_SIZE_BYTES = config.MAX_FILE_SIZE_MB * 1024 * 1024
@@ -24,8 +29,7 @@ def _sanitize_filename(name: str) -> str:
 
 def _ingest_files(uploaded_files) -> None:
     """Load, chunk, and index uploaded local documents into Pinecone."""
-    from backend.chunker import chunk_documents
-    from backend.loader import load_documents
+    from backend.ingest import chunk_documents, load_documents
 
     if not is_pinecone_configured():
         st.error("⚠️ Set `PINECONE_API_KEY` in `.env` before indexing documents.")

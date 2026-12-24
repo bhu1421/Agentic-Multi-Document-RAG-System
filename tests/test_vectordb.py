@@ -64,6 +64,30 @@ class TestPineconeVectorDB(unittest.TestCase):
         _, kwargs = fake_index.query.call_args
         self.assertEqual(kwargs["filter"], {"source": {"$in": ["resume.pdf"]}})
 
+    def test_add_documents_deletes_existing_source_before_upsert(self):
+        fake_index = MagicMock()
+        fake_embeddings = MagicMock()
+        fake_embeddings.embed_documents.return_value = [[0.1, 0.2]]
+        chunk = Document(
+            page_content="updated resume",
+            metadata={"chunk_id": "p1:0", "chunk_index": 0, "parent_id": "p1", "source": "resume.pdf", "file_type": "pdf"},
+        )
+        with patch.object(vectordb, "get_pinecone_index", return_value=fake_index), \
+             patch.object(vectordb, "get_embeddings", return_value=fake_embeddings), \
+             patch.object(vectordb, "read_sources_manifest", return_value=[]), \
+             patch.object(vectordb, "_write_sources_manifest"):
+            vectordb.add_documents([chunk])
+
+        fake_index.delete.assert_called_once_with(filter={"source": {"$eq": "resume.pdf"}})
+        fake_index.upsert.assert_called_once()
+
+    def test_clear_all_data_keeps_local_files_when_pinecone_clear_fails(self):
+        with patch.object(vectordb, "clear_index", side_effect=RuntimeError("offline")), \
+             patch("backend.vectordb.shutil.rmtree") as mock_rmtree:
+            ok = vectordb.clear_all_data()
+        self.assertFalse(ok)
+        mock_rmtree.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

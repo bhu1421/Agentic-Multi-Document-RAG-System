@@ -1,11 +1,11 @@
 import unittest
 from langchain_core.documents import Document
 
-from backend.chunker import chunk_documents
+from backend.ingest import chunk_documents
 from backend.retrieval import _reading_order_key, add_neighbor_chunks
 
 
-class TestChunkerAndNeighborChunks(unittest.TestCase):
+class TestIngestAndRetrieval(unittest.TestCase):
     def test_assigns_deterministic_chunk_ids_and_indices(self):
         text = "\n\n".join(f"Paragraph {i}: " + ("word " * 120) for i in range(5))
         doc = Document(page_content=text, metadata={"source": "report.pdf", "page": 2})

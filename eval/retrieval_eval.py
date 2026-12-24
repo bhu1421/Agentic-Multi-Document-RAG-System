@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from langchain_core.documents import Document
 
 from backend import config
-from backend.chunker import chunk_documents
+from backend.ingest import chunk_documents
 from backend.retrieval import get_reranker
 from backend.vectordb import get_embeddings
 

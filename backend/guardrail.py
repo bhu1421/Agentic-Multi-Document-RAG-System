@@ -8,9 +8,8 @@ import time
 from typing import Literal
 
 from backend import config
-from backend.logger import get_logger
 
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
 
 _RE_REPEATED_CHAR = re.compile(r"(.)\1{9,}")
 _RE_REPEATED_PUNCT = re.compile(r"[!?.#@$%^&*]{10,}")

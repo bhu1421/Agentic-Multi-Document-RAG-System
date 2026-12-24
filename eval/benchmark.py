@@ -24,8 +24,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from backend import config
-from backend.llm import get_llm
-from backend.router import route_query
+from backend.query import route_query
 
 QUESTIONS_FILE = Path(__file__).parent / "sample_questions.json"
 RESULTS_FILE = Path(__file__).parent / "results.md"
@@ -34,7 +33,7 @@ SAMPLE_SOURCES = ["resume.pdf", "study_guide.pdf", "notes.md"]
 
 def run_benchmark() -> None:
     questions = json.loads(QUESTIONS_FILE.read_text(encoding="utf-8"))
-    llm = get_llm(model_name=config.ROUTER_LLM_MODEL)
+    llm = config.get_llm(model_name=config.ROUTER_LLM_MODEL)
     print(f"Running {len(questions)} router queries on {config.ROUTER_LLM_MODEL}...\n")
 
     results = []

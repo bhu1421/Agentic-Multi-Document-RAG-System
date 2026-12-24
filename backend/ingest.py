@@ -1,17 +1,53 @@
 """
-Format-aware document chunking with page numbers and deterministic IDs.
+Document loading and chunking (PDF, TXT, Markdown, CSV).
 """
 
+import os
 import uuid
+from pathlib import Path
+
+from langchain_community.document_loaders import CSVLoader, PyMuPDFLoader, TextLoader
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+
 from backend import config
+
+logger = config.get_logger(__name__)
+
+DATA_DIR = Path(config.UPLOAD_DIR)
+DATA_DIR.mkdir(exist_ok=True)
+
+
+def load_documents(file_path: str):
+    """Load a local document (.pdf, .txt, .md, .csv) and normalise its source filename."""
+    ext = os.path.splitext(file_path)[1].lower()
+
+    try:
+        if ext == ".pdf":
+            loader = PyMuPDFLoader(file_path)
+        elif ext in (".txt", ".md"):
+            loader = TextLoader(file_path, encoding="utf-8")
+        elif ext == ".csv":
+            loader = CSVLoader(file_path)
+        else:
+            logger.warning("[Ingest] Unsupported file extension: %s", ext)
+            return []
+
+        docs = loader.load()
+        filename = os.path.basename(file_path)
+        for doc in docs:
+            doc.metadata["source"] = filename
+        logger.info("[Ingest] Loaded %d doc(s) from '%s'", len(docs), filename)
+        return docs
+    except Exception as exc:
+        logger.error("[Ingest] Error loading '%s': %s", file_path, exc)
+        return []
 
 
 def chunk_documents(documents):
-    """Split documents and attach metadata including deterministic ``chunk_id``.
+    """Split documents into chunks with page numbers and deterministic IDs.
 
-    ``chunk_id`` uses the format ``"{parent_id}:{chunk_index}"`` so nearby
-    chunks can be fetched from Pinecone directly by ID in O(1).
+    ``chunk_id`` uses ``"{parent_id}:{chunk_index}"`` so nearby chunks can be
+    fetched from Pinecone directly by ID in O(1).
     """
     base_splitter = RecursiveCharacterTextSplitter(
         chunk_size=config.CHUNK_SIZE,
@@ -26,7 +62,7 @@ def chunk_documents(documents):
         ]
     )
 
-    standardized_chunks = []
+    chunks_out = []
 
     for doc in documents:
         source = str(doc.metadata.get("source", "unknown"))
@@ -59,6 +95,6 @@ def chunk_documents(documents):
                 "section": section,
                 "file_type": file_type,
             }
-            standardized_chunks.append(chunk)
+            chunks_out.append(chunk)
 
-    return standardized_chunks
+    return chunks_out

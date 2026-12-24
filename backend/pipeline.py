@@ -1,18 +1,19 @@
 """
-Public entry points for executing and streaming the Personal Document & Study Assistant.
+Pipeline entry points (streaming + sync) and optional LangSmith helpers.
 """
 
+import functools
+import os
 import queue
 import threading
 import time
 import uuid
 from typing import Generator
 
+from backend import config
 from backend.graph import get_compiled_graph
-from backend.logger import get_logger
-from backend.observability import build_run_config
 
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
 
 NODE_LABELS: dict[str, str] = {
     "guardrail": "🛡️ Checking query...",
@@ -24,6 +25,69 @@ NODE_LABELS: dict[str, str] = {
     "generate_answer": "✍️ Writing cited answer...",
 }
 
+
+# ── Optional LangSmith Tracing & Feedback ─────────────────────────────────────
+
+def is_tracing_enabled() -> bool:
+    return (
+        os.getenv("LANGCHAIN_TRACING_V2", "").lower() == "true"
+        and bool(os.getenv("LANGCHAIN_API_KEY"))
+    )
+
+
+def build_run_config(
+    run_id: uuid.UUID,
+    mode: str,
+    enable_reranker: bool | None = None,
+) -> dict:
+    return {
+        "run_id": run_id,
+        "run_name": "study_assistant",
+        "tags": ["study-rag", mode],
+        "metadata": {
+            "llm_model": config.LLM_MODEL,
+            "router_model": config.ROUTER_LLM_MODEL,
+            "reranker_model": config.RERANKER_MODEL,
+            "enable_reranker": config.DEFAULT_ENABLE_RERANKER if enable_reranker is None else enable_reranker,
+        },
+    }
+
+
+@functools.lru_cache(maxsize=1)
+def get_langsmith_client():
+    if not is_tracing_enabled():
+        return None
+    try:
+        from langsmith import Client
+
+        return Client()
+    except Exception as exc:
+        logger.warning("[LangSmith] Failed to initialise client: %s", exc)
+        return None
+
+
+def submit_feedback(
+    run_id: str,
+    score: float,
+    key: str = "user_rating",
+    comment: str | None = None,
+) -> bool:
+    """Attach user feedback (1.0 thumbs-up / 0.0 thumbs-down) to a LangSmith run."""
+    if not run_id:
+        return False
+    client = get_langsmith_client()
+    if client is None:
+        return False
+    try:
+        client.create_feedback(run_id=run_id, key=key, score=score, comment=comment)
+        logger.info("[LangSmith] Feedback recorded: run_id=%s %s=%s", run_id, key, score)
+        return True
+    except Exception as exc:
+        logger.warning("[LangSmith] Feedback submission failed: %s", exc)
+        return False
+
+
+# ── Pipeline Entry Points ─────────────────────────────────────────────────────
 
 def _build_initial_state(
     query: str,
@@ -55,25 +119,14 @@ def _build_initial_state(
 def stream_answer(
     query: str,
     chat_history: list | None = None,
-    session_id: str = "default",
     enable_reranker: bool | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     """Run the graph in a background thread and yield node/token events live."""
     total_start = time.time()
     run_id = uuid.uuid4()
-    run_config = build_run_config(
-        run_id=run_id,
-        session_id=session_id,
-        mode="stream",
-        enable_reranker=enable_reranker,
-    )
+    run_config = build_run_config(run_id=run_id, mode="stream", enable_reranker=enable_reranker)
     event_q: queue.Queue = queue.Queue()
-    initial_state = _build_initial_state(
-        query=query,
-        chat_history=chat_history,
-        enable_reranker=enable_reranker,
-        token_queue=event_q,
-    )
+    initial_state = _build_initial_state(query, chat_history, enable_reranker, token_queue=event_q)
     final_state = initial_state.copy()
     graph = get_compiled_graph()
 
@@ -100,7 +153,7 @@ def stream_answer(
                 final_state.update(updates)
                 yield ("node", node_name)
             elif kind == "__error__":
-                logger.error("[Stream] Pipeline failed for session '%s'", session_id, exc_info=payload)
+                logger.error("[Stream] Pipeline failed", exc_info=payload)
                 yield ("error", "The pipeline encountered an error. Please try again.")
                 return
             elif kind == "__done__":
@@ -115,14 +168,7 @@ def stream_answer(
     timings = final_state.get("timings", {})
     confidence = final_state.get("retrieval_confidence")
 
-    logger.info(
-        "[Stream] session=%s %.1fs source=%s docs=%d timings=%s",
-        session_id,
-        elapsed,
-        source_type,
-        len(docs),
-        timings,
-    )
+    logger.info("[Stream] %.1fs source=%s docs=%d timings=%s", elapsed, source_type, len(docs), timings)
 
     yield ("answer", answer)
     yield (
@@ -141,29 +187,22 @@ def stream_answer(
 def get_answer(
     query: str,
     chat_history: list | None = None,
-    session_id: str = "default",
     enable_reranker: bool | None = None,
 ) -> dict | None:
     """Synchronous non-streaming entry point."""
     total_start = time.time()
     run_id = uuid.uuid4()
-    run_config = build_run_config(
-        run_id=run_id,
-        session_id=session_id,
-        mode="sync",
-        enable_reranker=enable_reranker,
-    )
-    initial_state = _build_initial_state(query, chat_history, enable_reranker=enable_reranker)
+    run_config = build_run_config(run_id=run_id, mode="sync", enable_reranker=enable_reranker)
+    initial_state = _build_initial_state(query, chat_history, enable_reranker)
 
     try:
         final_state = get_compiled_graph().invoke(initial_state, config=run_config)
     except Exception:
-        logger.exception("[Graph] Pipeline failed for session '%s'", session_id)
+        logger.exception("[Graph] Pipeline failed")
         return None
 
     logger.info(
-        "[Total] session=%s %.1fs source=%s docs=%d",
-        session_id,
+        "[Total] %.1fs source=%s docs=%d",
         time.time() - total_start,
         final_state.get("source_type", "local"),
         len(final_state.get("retrieved_docs", [])),

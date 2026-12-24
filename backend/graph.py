@@ -1,10 +1,10 @@
 """
-LangGraph workflow for the Personal Document & Study Assistant.
+LangGraph state and workflow for the Personal Document & Study Assistant.
 
-Topology:
+Flow:
     START → guardrail ──(blocked)──► END
                │
-         contextualize  (only rewrites follow-ups when chat_history is non-empty)
+         contextualize  (runs only when chat_history is non-empty)
                │
             router
          ┌─────┴─────┐
@@ -21,6 +21,7 @@ import functools
 import os
 import time
 from datetime import datetime
+from typing import Any, List, Optional, TypedDict
 
 from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
@@ -28,23 +29,39 @@ from langgraph.graph import END, START, StateGraph
 
 from backend import config
 from backend.guardrail import guardrail_node
-from backend.llm import get_llm
-from backend.logger import get_logger
-from backend.retrieval import (
-    add_neighbor_chunks,
-    get_reranker,
-    should_use_reranker,
-)
-from backend.rewrite import (
+from backend.query import (
     evaluate_retrieval_node,
     rewrite_query_node,
     route_after_evaluation,
+    route_query,
 )
-from backend.router import route_query
-from backend.state import ChatState
+from backend.retrieval import add_neighbor_chunks, get_reranker, should_use_reranker
 from backend.vectordb import get_indexed_sources, is_pinecone_configured, query_similar
 
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
+
+
+class ChatState(TypedDict):
+    """Shared state passed between steps of the question-answering flow."""
+
+    query: str                       # Original user question (never overwritten)
+    search_query: str                # Standalone/rewritten query used for retrieval
+    chat_history: list
+    enable_reranker: Optional[bool]
+    guardrail_result: str            # "pass" | "blocked"
+    guardrail_reason: str
+    retrieved_docs: List[Document]
+    reranker_scores: List[float]
+    target_sources: List[str]
+    rewritten_query: str
+    retrieval_attempts: int
+    retrieval_confidence: Optional[float]
+    strategy: str                    # "document_search" | "targeted_search" | "general_knowledge"
+    source_type: str                 # "local" | "targeted_search" | "general_knowledge" | "guardrail"
+    answer: str
+    timings: dict
+    token_queue: Any                 # Optional queue.Queue for live token streaming
+
 
 _CONTEXTUALIZE_PROMPT = ChatPromptTemplate.from_messages([
     (
@@ -58,16 +75,14 @@ _CONTEXTUALIZE_PROMPT = ChatPromptTemplate.from_messages([
 
 
 def format_citation_label(doc: Document) -> str:
-    """Format a human-readable citation tag using 1-based page numbers for PDFs."""
+    """Format a citation tag using 1-based page numbers for PDFs."""
     source = os.path.basename(str(doc.metadata.get("source", "unknown")))
     page = doc.metadata.get("page")
-    if isinstance(page, int):
-        return f"{source}, p.{page + 1}"
-    return source
+    return f"{source}, p.{page + 1}" if isinstance(page, int) else source
 
 
 def format_context_with_citations(docs: list[Document], max_chars: int = config.CONTEXT_MAX_CHARS) -> str:
-    """Combine retrieved chunks with explicit source/page headers for inline citing."""
+    """Combine retrieved chunks with source/page headers for inline citing."""
     blocks = []
     total_len = 0
     for doc in docs:
@@ -86,9 +101,7 @@ def format_context_with_citations(docs: list[Document], max_chars: int = config.
 def _format_history(chat_history: list, window: int = config.CHAT_HISTORY_WINDOW) -> str:
     if not chat_history:
         return ""
-    return "\n".join(
-        f"{m['role'].capitalize()}: {m['content']}" for m in chat_history[-window:]
-    )
+    return "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in chat_history[-window:])
 
 
 def route_after_guardrail(state: ChatState) -> str:
@@ -96,10 +109,7 @@ def route_after_guardrail(state: ChatState) -> str:
 
 
 def contextualize_node(state: ChatState) -> dict:
-    """Turn follow-up questions into standalone search queries using recent history.
-
-    Skips the LLM call completely on the first turn (empty ``chat_history``).
-    """
+    """Rewrite follow-ups into standalone search queries (skipped on turn 1)."""
     t = time.time()
     history = state.get("chat_history") or []
     query = state["query"]
@@ -112,7 +122,7 @@ def contextualize_node(state: ChatState) -> dict:
 
     history_str = _format_history(history, window=6)
     try:
-        llm = get_llm(model_name=config.ROUTER_LLM_MODEL)
+        llm = config.get_llm(model_name=config.ROUTER_LLM_MODEL)
         standalone = (_CONTEXTUALIZE_PROMPT | llm).invoke(
             {"history": history_str, "query": query}
         ).content.strip()
@@ -130,11 +140,10 @@ def contextualize_node(state: ChatState) -> dict:
 
 
 def router_node(state: ChatState) -> dict:
-    """Classify the standalone query into targeted_search | document_search | general_knowledge."""
     t = time.time()
     indexed_sources = get_indexed_sources()
     search_query = state.get("search_query") or state["query"]
-    route = route_query(search_query, get_llm(model_name=config.ROUTER_LLM_MODEL), indexed_sources)
+    route = route_query(search_query, config.get_llm(model_name=config.ROUTER_LLM_MODEL), indexed_sources)
     strategy = route["strategy"]
 
     source_type = (
@@ -184,9 +193,8 @@ def retriever_node(state: ChatState) -> dict:
         }
 
     if not should_use_reranker(state.get("enable_reranker")):
-        top_docs = expanded_docs[: config.MAX_RERANKED]
         return {
-            "retrieved_docs": top_docs,
+            "retrieved_docs": expanded_docs[: config.MAX_RERANKED],
             "reranker_scores": [],
             "source_type": source_type,
             "timings": {**state.get("timings", {}), "retriever": round(time.time() - t, 2)},
@@ -194,15 +202,9 @@ def retriever_node(state: ChatState) -> dict:
 
     reranker = get_reranker()
     scores = reranker.score([[search_query, doc.page_content] for doc in expanded_docs])
-    scored = sorted(zip(expanded_docs, scores), key=lambda pair: pair[1], reverse=True)
-    top_pairs = scored[: config.MAX_RERANKED]
+    top_pairs = sorted(zip(expanded_docs, scores), key=lambda pair: pair[1], reverse=True)[: config.MAX_RERANKED]
 
-    logger.info(
-        "[Retriever] Reranked %d → top %d in %.2fs",
-        len(expanded_docs),
-        len(top_pairs),
-        time.time() - t,
-    )
+    logger.info("[Retriever] Reranked %d → top %d in %.2fs", len(expanded_docs), len(top_pairs), time.time() - t)
     return {
         "retrieved_docs": [doc for doc, _ in top_pairs],
         "reranker_scores": [float(score) for _, score in top_pairs],
@@ -212,7 +214,6 @@ def retriever_node(state: ChatState) -> dict:
 
 
 def _stream_chain(chain, inputs: dict, token_queue=None) -> str:
-    """Stream tokens live into *token_queue* as ``("token", text)`` events."""
     chunks: list[str] = []
     for chunk in chain.stream(inputs):
         text = chunk.content if hasattr(chunk, "content") else str(chunk)
@@ -234,8 +235,9 @@ def answer_node(state: ChatState) -> dict:
     history = _format_history(state.get("chat_history") or [])
     history_block = f"Conversation History:\n{history}\n\n" if history else ""
 
-    # Document route returned zero matching passages: stay honest instead of inventing facts.
-    if not docs and source_type != "general_knowledge":
+    confidence = state.get("retrieval_confidence")
+    too_weak = confidence is not None and confidence < config.RETRIEVAL_REFUSAL_THRESHOLD
+    if source_type != "general_knowledge" and (not docs or too_weak):
         msg = (
             "I couldn't find relevant information for that in your uploaded documents. "
             "Try uploading the source file or rephrasing your question."
@@ -248,7 +250,7 @@ def answer_node(state: ChatState) -> dict:
             "timings": {**state.get("timings", {}), "generate_answer": round(time.time() - t, 2)},
         }
 
-    llm = get_llm()
+    llm = config.get_llm()
 
     if source_type == "general_knowledge":
         today = datetime.now().strftime("%B %d, %Y")
@@ -275,8 +277,8 @@ def answer_node(state: ChatState) -> dict:
             "You are a careful, trustworthy personal document and study assistant.\n"
             "Rules:\n"
             "1. Answer ONLY using the document passages provided below.\n"
-            "2. Cite facts inline using the exact bracket tag from each passage header, "
-            "e.g. [resume.pdf, p.1] or [notes.md].\n"
+            "2. Cite facts inline using ONLY bracket tags from Passages below "
+            "(never reuse citations from Conversation History), e.g. [resume.pdf, p.1] or [notes.md].\n"
             "3. If the passages do not contain the answer, clearly say: "
             "\"I couldn't find this in your uploaded documents.\" Do NOT guess or use outside facts.\n\n"
             "{history_block}"

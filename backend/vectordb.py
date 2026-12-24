@@ -1,5 +1,5 @@
 """
-Pinecone serverless vector database client, indexing, querying, and deletion.
+Pinecone serverless vector store operations and local library helpers.
 
 Uses the official ``pinecone`` SDK directly (no ``langchain-pinecone`` wrapper)
 to stay simple and avoid dependency conflicts with ``langchain==0.2.0``.
@@ -8,18 +8,16 @@ to stay simple and avoid dependency conflicts with ``langchain==0.2.0``.
 import functools
 import json
 import os
+import shutil
+import stat
+import time
 from pathlib import Path
 
-from dotenv import load_dotenv
 from langchain_core.documents import Document
 
 from backend import config
-from backend.logger import get_logger
-from backend.utils import get_device
 
-load_dotenv()
-
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
 
 
 def _api_key() -> str:
@@ -31,12 +29,17 @@ def is_pinecone_configured() -> bool:
     return bool(_api_key())
 
 
+def has_indexed_data() -> bool:
+    """Lightweight check for whether any documents are tracked locally."""
+    return bool(read_sources_manifest())
+
+
 @functools.lru_cache(maxsize=1)
 def get_embeddings():
     """Load and cache the local sentence-transformer embedding model."""
     from langchain_huggingface import HuggingFaceEmbeddings
 
-    device = get_device()
+    device = config.get_device()
     logger.info("[Device] %s running on: %s", config.EMBEDDING_MODEL, device.upper())
     return HuggingFaceEmbeddings(
         model_name=config.EMBEDDING_MODEL,
@@ -57,7 +60,7 @@ def get_pinecone_client():
 
 @functools.lru_cache(maxsize=1)
 def get_pinecone_index():
-    """Return the Pinecone Index, creating a serverless index if it does not exist."""
+    """Return the Pinecone Index, creating a serverless index if missing."""
     from pinecone import ServerlessSpec
 
     pc = get_pinecone_client()
@@ -74,6 +77,15 @@ def get_pinecone_index():
             metric="cosine",
             spec=ServerlessSpec(cloud=cloud, region=region),
         )
+        # Wait briefly until the new serverless index reports ready for upserts.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            status = getattr(pc.describe_index(index_name), "status", None)
+            if isinstance(status, dict) and status.get("ready"):
+                break
+            if getattr(status, "ready", False):
+                break
+            time.sleep(1)
     else:
         desc = pc.describe_index(index_name)
         existing_dim = getattr(desc, "dimension", None)
@@ -84,10 +96,6 @@ def get_pinecone_index():
             )
 
     return pc.Index(index_name)
-
-
-def _namespace() -> str:
-    return os.getenv("PINECONE_NAMESPACE", config.PINECONE_NAMESPACE)
 
 
 def _clean_metadata(chunk: Document) -> dict:
@@ -110,7 +118,6 @@ def _clean_metadata(chunk: Document) -> dict:
 
 
 def _record_to_document(record_id: str, metadata: dict) -> Document:
-    """Convert a Pinecone match/fetched record back into a LangChain Document."""
     text = metadata.get("text", "")
     doc_meta = {k: v for k, v in metadata.items() if k != "text"}
     doc_meta.setdefault("chunk_id", record_id)
@@ -120,7 +127,6 @@ def _record_to_document(record_id: str, metadata: dict) -> Document:
 # ── Local source manifest (fast UI listing with zero Pinecone read units) ─────
 
 def read_sources_manifest() -> list[str]:
-    """Read sorted indexed filenames tracked in the local manifest."""
     path = Path(config.SOURCES_MANIFEST_PATH)
     if not path.is_file():
         return []
@@ -137,16 +143,27 @@ def _write_sources_manifest(sources: set[str]) -> None:
     path.write_text(json.dumps(sorted(sources), indent=2), encoding="utf-8")
 
 
-# ── Public Vector Operations ──────────────────────────────────────────────────
+# ── Vector CRUD ───────────────────────────────────────────────────────────────
 
 def add_documents(chunks: list[Document]) -> int:
-    """Embed and upsert document chunks into Pinecone in batches."""
+    """Embed and upsert chunks into Pinecone, replacing any prior copy of the same file."""
     if not chunks:
         return 0
 
     index = get_pinecone_index()
+    incoming_sources = sorted({
+        os.path.basename(str(c.metadata.get("source", "")))
+        for c in chunks
+        if c.metadata.get("source")
+    })
+    # Replace old vectors for re-uploaded filenames so duplicates never pile up.
+    for filename in incoming_sources:
+        try:
+            index.delete(filter={"source": {"$eq": filename}})
+        except Exception as exc:
+            logger.debug("[Pinecone] Pre-upsert delete skipped for '%s': %s", filename, exc)
+
     vectors_values = get_embeddings().embed_documents([c.page_content for c in chunks])
-    namespace = _namespace()
     batch_size = config.PINECONE_UPSERT_BATCH_SIZE
 
     records = [
@@ -157,18 +174,14 @@ def add_documents(chunks: list[Document]) -> int:
         }
         for chunk, embedding in zip(chunks, vectors_values)
     ]
-
     for start in range(0, len(records), batch_size):
-        index.upsert(vectors=records[start : start + batch_size], namespace=namespace)
+        index.upsert(vectors=records[start : start + batch_size])
 
     sources = set(read_sources_manifest())
-    for chunk in chunks:
-        src = chunk.metadata.get("source")
-        if src:
-            sources.add(os.path.basename(str(src)))
+    sources.update(incoming_sources)
     _write_sources_manifest(sources)
 
-    logger.info("[Pinecone] Upserted %d chunks into namespace '%s'.", len(records), namespace)
+    logger.info("[Pinecone] Upserted %d chunks.", len(records))
     return len(records)
 
 
@@ -189,7 +202,6 @@ def query_similar(
     response = index.query(
         vector=query_vector,
         top_k=top_k,
-        namespace=_namespace(),
         filter=query_filter,
         include_metadata=True,
     )
@@ -205,7 +217,7 @@ def fetch_by_ids(ids: list[str]) -> list[Document]:
         return []
 
     index = get_pinecone_index()
-    response = index.fetch(ids=ids, namespace=_namespace())
+    response = index.fetch(ids=ids)
     vectors = getattr(response, "vectors", None) or {}
     return [
         _record_to_document(vec_id, getattr(vec, "metadata", None) or {})
@@ -214,7 +226,6 @@ def fetch_by_ids(ids: list[str]) -> list[Document]:
 
 
 def get_indexed_sources() -> list[str]:
-    """Return sorted filenames tracked in the library manifest."""
     return read_sources_manifest()
 
 
@@ -222,8 +233,7 @@ def delete_source(source_name: str) -> bool:
     """Delete all Pinecone vectors and the staged local file for *source_name*."""
     filename = os.path.basename(source_name)
     try:
-        index = get_pinecone_index()
-        index.delete(filter={"source": {"$eq": filename}}, namespace=_namespace())
+        get_pinecone_index().delete(filter={"source": {"$eq": filename}})
 
         local_file = os.path.join(config.UPLOAD_DIR, filename)
         if os.path.isfile(local_file):
@@ -241,10 +251,47 @@ def delete_source(source_name: str) -> bool:
 
 
 def clear_index() -> None:
-    """Delete all vectors in the app's Pinecone namespace."""
+    """Delete all vectors in the Pinecone index."""
     if not is_pinecone_configured():
         return
-    index = get_pinecone_index()
-    index.delete(delete_all=True, namespace=_namespace())
+    get_pinecone_index().delete(delete_all=True)
     _write_sources_manifest(set())
-    logger.info("[Pinecone] Cleared namespace '%s'.", _namespace())
+    logger.info("[Pinecone] Cleared index.")
+
+
+def _force_remove_readonly(func, path, _excinfo) -> None:
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def clear_all_data() -> bool:
+    """Clear the Pinecone index, remove uploaded files, and reset model caches.
+
+    Aborts without deleting local files if clearing Pinecone fails, preventing
+    orphaned vectors in the cloud index.
+    """
+    from backend.retrieval import get_reranker
+
+    cleared = False
+    try:
+        clear_index()
+        cleared = True
+    except Exception as exc:
+        logger.error("[Store] Failed to clear Pinecone index (keeping local files): %s", exc)
+        return False
+
+    if os.path.exists(config.UPLOAD_DIR):
+        try:
+            shutil.rmtree(config.UPLOAD_DIR, onerror=_force_remove_readonly)
+            os.makedirs(config.UPLOAD_DIR, exist_ok=True)
+            cleared = True
+        except OSError as exc:
+            logger.error("[Store] Failed to clear '%s': %s", config.UPLOAD_DIR, exc)
+
+    if cleared:
+        get_pinecone_index.cache_clear()
+        get_pinecone_client.cache_clear()
+        get_embeddings.cache_clear()
+        get_reranker.cache_clear()
+
+    return cleared

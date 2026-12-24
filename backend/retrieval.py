@@ -1,5 +1,5 @@
 """
-Vector search, O(1) neighbor chunk expansion, and fast CPU reranking.
+Vector search post-processing: O(1) neighbor chunk fetch and fast CPU reranking.
 """
 
 import functools
@@ -9,14 +9,11 @@ from langchain_community.cross_encoders import HuggingFaceCrossEncoder
 from langchain_core.documents import Document
 
 from backend import config
-from backend.logger import get_logger
-from backend.utils import get_device
 
-logger = get_logger(__name__)
+logger = config.get_logger(__name__)
 
 
 def should_use_reranker(requested: bool | None = None) -> bool:
-    """Use explicit per-request flag when provided, otherwise config default."""
     if requested is not None:
         return bool(requested)
     return config.DEFAULT_ENABLE_RERANKER
@@ -25,7 +22,7 @@ def should_use_reranker(requested: bool | None = None) -> bool:
 @functools.lru_cache(maxsize=1)
 def get_reranker() -> HuggingFaceCrossEncoder:
     """Load and cache the lightweight CPU-friendly cross-encoder reranker."""
-    device = get_device()
+    device = config.get_device()
     logger.info("[Device] %s running on: %s", config.RERANKER_MODEL, device.upper())
     t = time.time()
     model = HuggingFaceCrossEncoder(
@@ -37,7 +34,7 @@ def get_reranker() -> HuggingFaceCrossEncoder:
 
 
 def _reading_order_key(doc: Document) -> tuple[str, int, int]:
-    """None-safe sort key grouping by source and restoring exact reading order."""
+    """None-safe sort key restoring document reading order."""
     source = str(doc.metadata.get("source", ""))
     page = doc.metadata.get("page")
     page_num = page if isinstance(page, int) else -1
@@ -52,12 +49,7 @@ def add_neighbor_chunks(
     top_n_parents: int = config.MAX_PARENTS,
     neighbor_window: int = config.NEIGHBOR_WINDOW,
 ) -> list[Document]:
-    """Keep every matched chunk and fetch ±neighbor_window siblings directly by ID.
-
-    Deterministic chunk IDs (``"{parent_id}:{chunk_index}"``) let us fetch
-    surrounding passages from Pinecone in a single O(1) ``fetch`` call instead
-    of scanning the entire database.
-    """
+    """Keep every matched chunk and fetch ±neighbor_window siblings directly by ID."""
     if not matched_docs:
         return []
 
