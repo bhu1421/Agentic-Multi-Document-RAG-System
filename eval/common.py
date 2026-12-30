@@ -4,7 +4,7 @@ Shared helpers for the 4-layer RAG evaluation suite.
 Layers:
     1_retrieval_eval.py  — Retrieval quality (Recall@K, Hit@K, MRR, Contextual Precision, Noise)
     2_generation_eval.py — Generation & grounding (Faithfulness, Correctness, Relevance, Citations)
-    3_safety_eval.py     — Refusal, multi-turn follow-ups, direct & indirect prompt injection
+    3_safety_eval.py     — Refusal, multi-turn follow-ups, and indirect prompt injection
     4_ops_eval.py        — TTFT, P50/P95/P99 latency, step breakdown, error/429 rate, tokens & cost
 """
 
@@ -122,7 +122,7 @@ def call_with_429_retry(fn, max_retries: int = 2, wait_s: float = 12.0):
 
 def langsmith_status_line() -> str:
     if is_tracing_enabled():
-        endpoint = os.getenv("LANGSMITH_ENDPOINT") or os.getenv("LANGCHAIN_ENDPOINT") or "https://api.smith.langchain.com"
-        project = os.getenv("LANGSMITH_PROJECT") or os.getenv("LANGCHAIN_PROJECT") or "Study_Assistant"
+        endpoint = os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
+        project = os.getenv("LANGSMITH_PROJECT", "Study_Assistant")
         return f"Enabled (`{project}` @ `{endpoint}`)"
     return "Disabled"
