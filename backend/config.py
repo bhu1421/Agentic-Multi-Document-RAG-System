@@ -34,13 +34,16 @@ VISION_RENDER_DPI: int = 150                                   # PNG render reso
 VISION_MAX_PAGES_PER_PDF: int = 20                             # Guard against huge scanned PDFs
 VISION_TIMEOUT_SECONDS: int = 45
 
-# ── Retrieval ─────────────────────────────────────────────────────────────────
+# ── Retrieval & Optional Web Search Fallback ──────────────────────────────────
 TOP_K: int = 15                # Candidate chunks queried from Pinecone
 MAX_RERANKED: int = 4          # Final grounded chunks passed to the LLM (tuned via eval)
 MIN_CHUNK_SCORE: float = 0.35  # Drop reranked noise below this sigmoid score (always keep top 1)
 MAX_PARENTS: int = 5           # Max documents/pages expanded around matched chunks
 MAX_EXPANDED_CHUNKS: int = 30  # Cap after neighbor expansion before reranking
 NEIGHBOR_WINDOW: int = 1       # Neighbor chunks fetched on each side of a match
+DEFAULT_ENABLE_WEB_SEARCH: bool = True   # Falls back to Tavily when missing from docs or general knowledge
+TAVILY_MAX_RESULTS: int = 4
+TAVILY_TIMEOUT_SECONDS: int = 15
 
 # ── Answer Generation & Study Modes ───────────────────────────────────────────
 CONTEXT_MAX_CHARS: int = 12_000

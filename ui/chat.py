@@ -12,6 +12,7 @@ BADGE_MAP = {
     "local": ("📂 Your Documents", "badge-docs"),
     "targeted_search": ("🎯 Specific Document", "badge-single"),
     "general_knowledge": ("💡 General Knowledge (not from docs)", "badge-general"),
+    "web_search": ("🌐 Web Search (not from docs)", "badge-general"),
 }
 
 _NODE_DISPLAY_NAMES = {
@@ -19,13 +20,14 @@ _NODE_DISPLAY_NAMES = {
     "retriever": "Retrieve+Rerank",
     "evaluate_retrieval": "Score",
     "rewrite_query": "Rewrite",
+    "web_search": "Web",
     "generate_answer": "LLM",
 }
 
 
 def _badge_class(badge_text: str) -> str:
     lower = badge_text.lower()
-    if "general" in lower:
+    if "general" in lower or "web" in lower:
         return "badge-general"
     if "specific" in lower:
         return "badge-single"
@@ -116,6 +118,15 @@ def _render_sources(docs: list, msg_idx: int) -> None:
     seen_previews: set[tuple[str, int]] = set()
     with st.expander(f"📋 Cited Passages ({len(docs)})"):
         for i, doc in enumerate(docs):
+            url = doc.metadata.get("url")
+            if url:
+                title = str(doc.metadata.get("source", url))
+                st.markdown(f"🌐 **[{title}]({url})**")
+                st.text(doc.page_content[:350] + ("..." if len(doc.page_content) > 350 else ""))
+                if i < len(docs) - 1:
+                    st.markdown("---")
+                continue
+
             src = os.path.basename(str(doc.metadata.get("source", "Unknown")))
             page = doc.metadata.get("page")
             citation = f"{src}, p.{page + 1}" if isinstance(page, int) else src
@@ -204,6 +215,7 @@ def _handle_query(prompt: str) -> None:
 
     chat_history = st.session_state.messages[:-1]
     enable_reranker = st.session_state.get("enable_reranker", None)
+    enable_web_search = st.session_state.get("enable_web_search", config.DEFAULT_ENABLE_WEB_SEARCH)
     selected_sources = st.session_state.get("selected_sources") or None
     study_mode = st.session_state.get("study_mode", config.DEFAULT_STUDY_MODE)
 
@@ -220,6 +232,7 @@ def _handle_query(prompt: str) -> None:
                 query=prompt,
                 chat_history=chat_history,
                 enable_reranker=enable_reranker,
+                enable_web_search=enable_web_search,
                 selected_sources=selected_sources,
                 study_mode=study_mode,
             ):

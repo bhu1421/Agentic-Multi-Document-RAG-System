@@ -4,6 +4,7 @@ Vector search post-processing: O(1) neighbor chunk fetch and fast CPU reranking.
 
 import functools
 import math
+import os
 import time
 
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
@@ -132,3 +133,54 @@ def add_neighbor_chunks(
 
     kept_docs.sort(key=_reading_order_key)
     return kept_docs[: config.MAX_EXPANDED_CHUNKS]
+
+
+# ── Optional Tavily Web Search Fallback (zero extra SDKs) ─────────────────────
+
+def is_web_search_configured() -> bool:
+    """Return True when TAVILY_API_KEY is set."""
+    return bool(os.getenv("TAVILY_API_KEY", "").strip())
+
+
+def search_web_tavily(
+    query: str,
+    max_results: int = config.TAVILY_MAX_RESULTS,
+) -> list[Document]:
+    """Run a single Tavily REST search and return results as Documents."""
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not api_key or not query or not query.strip():
+        return []
+
+    try:
+        import requests
+
+        resp = requests.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": api_key,
+                "query": query.strip(),
+                "search_depth": "basic",
+                "max_results": max_results,
+            },
+            timeout=config.TAVILY_TIMEOUT_SECONDS,
+        )
+        resp.raise_for_status()
+        results = resp.json().get("results") or []
+    except Exception as exc:
+        logger.warning("[WebSearch] Tavily search failed: %s", exc)
+        return []
+
+    docs: list[Document] = []
+    for item in results:
+        content = (item.get("content") or "").strip()
+        url = (item.get("url") or "").strip()
+        title = (item.get("title") or url or "Web Result").strip()
+        if content and url:
+            docs.append(
+                Document(
+                    page_content=content,
+                    metadata={"source": title, "url": url, "file_type": "web"},
+                )
+            )
+    logger.info("[WebSearch] Tavily returned %d result(s) for '%s'", len(docs), query[:60])
+    return docs

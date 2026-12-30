@@ -88,14 +88,39 @@ class TestPipelineAndObservability(unittest.TestCase):
             "retrieved_docs": [Document(page_content="unrelated text", metadata={"source": "notes.md"})],
             "retrieval_confidence": 0.02,
             "source_type": "local",
+            "enable_web_search": False,
             "token_queue": q,
             "timings": {},
         }
-        with patch.object(graph.config, "get_llm") as mock_llm:
+        with patch.object(graph.config, "get_llm") as mock_llm, \
+             patch.object(graph, "search_web_tavily") as mock_web:
             out = graph.answer_node(state)
         mock_llm.assert_not_called()
+        mock_web.assert_not_called()
         self.assertIn("couldn't find relevant information", out["answer"].lower())
         self.assertFalse(q.empty())
+
+    def test_answer_node_falls_back_to_web_search_when_enabled(self):
+        web_docs = [Document(page_content="Latest release info.", metadata={"source": "Example", "url": "https://example.com", "file_type": "web"})]
+        state = {
+            "query": "What is the latest release?",
+            "search_query": "What is the latest release?",
+            "chat_history": [],
+            "retrieved_docs": [],
+            "retrieval_confidence": 0.0,
+            "source_type": "local",
+            "enable_web_search": True,
+            "timings": {},
+        }
+        with patch.object(graph, "is_web_search_configured", return_value=True), \
+             patch.object(graph, "search_web_tavily", return_value=web_docs) as mock_web, \
+             patch.object(graph.config, "get_llm", return_value=MagicMock()), \
+             patch.object(graph, "_stream_chain", return_value="Latest info [Example](https://example.com)"):
+            out = graph.answer_node(state)
+        mock_web.assert_called_once()
+        self.assertEqual(out["source_type"], "web_search")
+        self.assertEqual(out["retrieved_docs"], web_docs)
+        self.assertIn("https://example.com", out["answer"])
 
     def test_stream_answer_emits_tokens_before_node_completes(self):
         node_finished = threading.Event()

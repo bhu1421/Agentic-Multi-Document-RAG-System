@@ -6,6 +6,7 @@ import streamlit as st
 
 from backend import config
 from backend.pipeline import is_tracing_enabled
+from backend.retrieval import is_web_search_configured
 from backend.vectordb import (
     add_documents,
     clear_all_data,
@@ -146,6 +147,20 @@ def render_sidebar() -> None:
             ),
         )
         st.session_state["enable_reranker"] = enable_reranker
+
+        web_ready = is_web_search_configured()
+        enable_web_search = st.toggle(
+            "Allow Web Search Fallback",
+            value=st.session_state.get("enable_web_search", config.DEFAULT_ENABLE_WEB_SEARCH) if web_ready else False,
+            disabled=not web_ready,
+            help=(
+                "When ON and TAVILY_API_KEY is set, uses Tavily if a question isn't in your docs "
+                "or routes to general knowledge. Turn OFF for strict doc-only refusals."
+            ),
+        )
+        st.session_state["enable_web_search"] = enable_web_search
+        if not web_ready:
+            st.caption("⏸️ Add `TAVILY_API_KEY` in `.env` to enable web fallback.")
 
         st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
 

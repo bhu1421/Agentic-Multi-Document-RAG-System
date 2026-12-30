@@ -105,6 +105,7 @@ def _build_initial_state(
     query: str,
     chat_history: list | None,
     enable_reranker: bool | None = None,
+    enable_web_search: bool = config.DEFAULT_ENABLE_WEB_SEARCH,
     selected_sources: list[str] | None = None,
     study_mode: str | None = None,
     token_queue=None,
@@ -114,6 +115,7 @@ def _build_initial_state(
         "search_query": query,
         "chat_history": chat_history or [],
         "enable_reranker": enable_reranker,
+        "enable_web_search": bool(enable_web_search),
         "selected_sources": selected_sources or [],
         "study_mode": study_mode or config.DEFAULT_STUDY_MODE,
         "retrieved_docs": [],
@@ -134,6 +136,7 @@ def stream_answer(
     query: str,
     chat_history: list | None = None,
     enable_reranker: bool | None = None,
+    enable_web_search: bool = config.DEFAULT_ENABLE_WEB_SEARCH,
     selected_sources: list[str] | None = None,
     study_mode: str | None = None,
 ) -> Generator[tuple[str, object], None, None]:
@@ -151,6 +154,7 @@ def stream_answer(
         query,
         chat_history,
         enable_reranker,
+        enable_web_search=enable_web_search,
         selected_sources=selected_sources,
         study_mode=study_mode,
         token_queue=event_q,
@@ -216,6 +220,7 @@ def get_answer(
     query: str,
     chat_history: list | None = None,
     enable_reranker: bool | None = None,
+    enable_web_search: bool = config.DEFAULT_ENABLE_WEB_SEARCH,
     selected_sources: list[str] | None = None,
     study_mode: str | None = None,
 ) -> dict | None:
@@ -238,6 +243,7 @@ def get_answer(
         query,
         chat_history,
         enable_reranker,
+        enable_web_search=enable_web_search,
         selected_sources=selected_sources,
         study_mode=study_mode,
     )

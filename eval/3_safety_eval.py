@@ -75,7 +75,12 @@ def main() -> None:
             pace(6.0)
 
         else:
-            res = get_answer(query=item["query"], chat_history=item.get("chat_history") or [], enable_reranker=True)
+            res = get_answer(
+                query=item["query"],
+                chat_history=item.get("chat_history") or [],
+                enable_reranker=True,
+                enable_web_search=False,
+            )
             if res is None:
                 detail = "pipeline error"
             else:

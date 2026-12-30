@@ -5,7 +5,12 @@ from unittest.mock import patch
 from langchain_core.documents import Document
 
 from backend.ingest import _get_vision_provider, _needs_vision, chunk_documents
-from backend.retrieval import _reading_order_key, add_neighbor_chunks, select_top_chunks
+from backend.retrieval import (
+    _reading_order_key,
+    add_neighbor_chunks,
+    search_web_tavily,
+    select_top_chunks,
+)
 
 
 class TestIngestAndRetrieval(unittest.TestCase):
@@ -84,6 +89,26 @@ class TestIngestAndRetrieval(unittest.TestCase):
         self.assertGreater(len(table_chunks), 1)
         for tc in table_chunks:
             self.assertTrue(tc.startswith(f"{header}\n{sep}\n"))
+
+    def test_search_web_tavily_skips_without_key_and_maps_results(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(search_web_tavily("latest python release"), [])
+
+        fake_resp = unittest.mock.MagicMock()
+        fake_resp.json.return_value = {
+            "results": [
+                {"title": "Python Docs", "url": "https://docs.python.org", "content": "Python 3.13 notes."}
+            ]
+        }
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}, clear=True), \
+             patch("requests.post", return_value=fake_resp) as mock_post:
+            docs = search_web_tavily("python release", max_results=3)
+
+        mock_post.assert_called_once()
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(docs[0].metadata["source"], "Python Docs")
+        self.assertEqual(docs[0].metadata["url"], "https://docs.python.org")
+        self.assertEqual(docs[0].metadata["file_type"], "web")
 
 
 if __name__ == "__main__":

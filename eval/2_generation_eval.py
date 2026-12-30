@@ -82,7 +82,7 @@ def main() -> None:
     errors = 0
 
     for item in items:
-        res = get_answer(query=item["query"], chat_history=[], enable_reranker=True)
+        res = get_answer(query=item["query"], chat_history=[], enable_reranker=True, enable_web_search=False)
         if res is None:
             errors += 1
             rows.append({**item, "error": True, "faithfulness": 0.0, "answer_correctness": 0.0, "answer_relevance": 0.0, "citation_accuracy": 0.0, "reasoning": "Pipeline error"})

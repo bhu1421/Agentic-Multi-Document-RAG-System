@@ -56,7 +56,7 @@ def main() -> None:
         had_error = False
 
         try:
-            for kind, payload in stream_answer(query=item["query"], chat_history=[], enable_reranker=True):
+            for kind, payload in stream_answer(query=item["query"], chat_history=[], enable_reranker=True, enable_web_search=False):
                 if kind == "token" and ttft is None:
                     ttft = time.time() - t0
                 elif kind == "answer":

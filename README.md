@@ -76,6 +76,10 @@ Open `http://localhost:8501`. The Pinecone serverless index (`study-assistant`, 
 
 PDF tables and headings are extracted locally via `pymupdf4llm` with no extra API key. To also transcribe diagrams, embedded images, or scanned pages once at upload time, set either `GEMINI_API_KEY` (default `gemini-2.5-flash`) or `OPENAI_API_KEY` (default `gpt-4o-mini`) in `.env`.
 
+### Optional Web Search Fallback (Tavily)
+
+Set `TAVILY_API_KEY` in `.env` to enable **Allow Web Search Fallback** (ON by default when the key is set; toggle OFF in the sidebar for strict doc-only refusals). Missing-doc or general-knowledge queries fall back to Tavily and are clearly labeled `Web Search (not from docs)` with clickable links.
+
 ### Optional LangSmith Tracing & Feedback
 
 Set `LANGSMITH_API_KEY` and `LANGSMITH_TRACING=true` in `.env` to trace runs and enable `👍` / `👎` feedback buttons below answers.
