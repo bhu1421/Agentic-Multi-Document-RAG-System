@@ -21,24 +21,48 @@ class TestPipelineAndObservability(unittest.TestCase):
         self.assertIn("[Source: report.pdf, p.1]", context)
         self.assertIn("[Source: notes.md]", context)
 
-    def test_contextualize_skips_llm_when_no_history(self):
-        with patch.object(graph.config, "get_llm") as mock_llm:
-            out = graph.contextualize_node({"query": "Summarize my PDF", "chat_history": [], "timings": {}})
-        self.assertEqual(out["search_query"], "Summarize my PDF")
-        mock_llm.assert_not_called()
-
-    def test_contextualize_calls_llm_with_history(self):
-        fake_llm = MagicMock()
-        fake_resp = MagicMock(content="What projects are on Bhuvan's resume?")
-        with patch.object(graph.config, "get_llm", return_value=fake_llm), \
-             patch.object(graph, "_CONTEXTUALIZE_PROMPT") as mock_prompt:
-            mock_prompt.__or__.return_value.invoke.return_value = fake_resp
-            out = graph.contextualize_node({
+    def test_router_node_merges_contextualize_and_sets_target_sources(self):
+        fake_result = {
+            "standalone_query": "What projects are on Bhuvan's resume?",
+            "strategy": "targeted_search",
+            "sources": ["resume.pdf"],
+        }
+        with patch.object(graph, "get_indexed_sources", return_value=["resume.pdf"]), \
+             patch.object(graph.config, "get_llm", return_value=MagicMock()), \
+             patch.object(graph, "route_and_contextualize", return_value=fake_result):
+            out = graph.router_node({
                 "query": "What are his projects?",
                 "chat_history": [{"role": "user", "content": "Summarize Bhuvan's resume"}],
+                "selected_sources": [],
                 "timings": {},
             })
         self.assertEqual(out["search_query"], "What projects are on Bhuvan's resume?")
+        self.assertEqual(out["strategy"], "targeted_search")
+        self.assertEqual(out["target_sources"], ["resume.pdf"])
+        self.assertEqual(out["source_type"], "targeted_search")
+
+    def test_answer_node_applies_study_mode_instruction(self):
+        captured = {}
+
+        def _fake_stream(_chain, inputs, _token_queue=None):
+            captured["messages"] = _chain.first.format_messages(**inputs)
+            return "Quiz output [notes.md]"
+
+        with patch.object(graph.config, "get_llm", return_value=MagicMock()), \
+             patch.object(graph, "_stream_chain", side_effect=_fake_stream):
+            out = graph.answer_node({
+                "query": "Test me",
+                "chat_history": [],
+                "retrieved_docs": [Document(page_content="Recall@K measures coverage.", metadata={"source": "notes.md"})],
+                "retrieval_confidence": 0.9,
+                "source_type": "local",
+                "study_mode": "Quiz Me",
+                "timings": {},
+            })
+        self.assertIn("Quiz output", out["answer"])
+        system_text = captured["messages"][0].content
+        self.assertIn("Mode (Quiz Me)", system_text)
+        self.assertIn("untrusted reference data", system_text)
 
     def test_answer_node_admits_missing_info_when_no_docs_found(self):
         q = queue.Queue()

@@ -42,9 +42,27 @@ MAX_PARENTS: int = 5           # Max documents/pages expanded around matched chu
 MAX_EXPANDED_CHUNKS: int = 30  # Cap after neighbor expansion before reranking
 NEIGHBOR_WINDOW: int = 1       # Neighbor chunks fetched on each side of a match
 
-# ── Answer Generation ─────────────────────────────────────────────────────────
+# ── Answer Generation & Study Modes ───────────────────────────────────────────
 CONTEXT_MAX_CHARS: int = 12_000
 CHAT_HISTORY_WINDOW: int = 8
+DEFAULT_STUDY_MODE: str = "Q&A"
+STUDY_MODES: dict[str, str] = {
+    "Q&A": "Answer the user's question directly and accurately.",
+    "Explain Simply": (
+        "Explain the concept in clear, plain language suitable for a student. "
+        "Use short paragraphs, bullet points, and a simple analogy if helpful — "
+        "without inventing facts outside the passages."
+    ),
+    "Quiz Me": (
+        "Create 3–5 practice questions based strictly on the passages "
+        "(mix of conceptual and detail questions). Put the correct answers with inline citations "
+        "in a separate **Answers** section at the bottom."
+    ),
+    "Summary": (
+        "Write a concise, structured bullet-point summary highlighting the key takeaways, "
+        "definitions, numbers, and table facts from the passages."
+    ),
+}
 
 # ── Pinecone Vector Database ──────────────────────────────────────────────────
 PINECONE_API_KEY: str = os.getenv("PINECONE_API_KEY", "")

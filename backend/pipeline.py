@@ -16,8 +16,7 @@ from backend.graph import get_compiled_graph
 logger = config.get_logger(__name__)
 
 NODE_LABELS: dict[str, str] = {
-    "contextualize": "💭 Resolving conversation context...",
-    "router": "🔀 Choosing strategy...",
+    "router": "🔀 Understanding query...",
     "retriever": "📂 Searching & reranking documents...",
     "evaluate_retrieval": "📊 Scoring relevance...",
     "rewrite_query": "✏️ Refining search query...",
@@ -106,6 +105,8 @@ def _build_initial_state(
     query: str,
     chat_history: list | None,
     enable_reranker: bool | None = None,
+    selected_sources: list[str] | None = None,
+    study_mode: str | None = None,
     token_queue=None,
 ) -> dict:
     return {
@@ -113,6 +114,8 @@ def _build_initial_state(
         "search_query": query,
         "chat_history": chat_history or [],
         "enable_reranker": enable_reranker,
+        "selected_sources": selected_sources or [],
+        "study_mode": study_mode or config.DEFAULT_STUDY_MODE,
         "retrieved_docs": [],
         "reranker_scores": [],
         "target_sources": [],
@@ -131,6 +134,8 @@ def stream_answer(
     query: str,
     chat_history: list | None = None,
     enable_reranker: bool | None = None,
+    selected_sources: list[str] | None = None,
+    study_mode: str | None = None,
 ) -> Generator[tuple[str, object], None, None]:
     """Run the graph in a background thread and yield node/token events live."""
     validation_error = validate_query(query)
@@ -142,7 +147,14 @@ def stream_answer(
     run_id = uuid.uuid4()
     run_config = build_run_config(run_id=run_id, mode="stream", enable_reranker=enable_reranker)
     event_q: queue.Queue = queue.Queue()
-    initial_state = _build_initial_state(query, chat_history, enable_reranker, token_queue=event_q)
+    initial_state = _build_initial_state(
+        query,
+        chat_history,
+        enable_reranker,
+        selected_sources=selected_sources,
+        study_mode=study_mode,
+        token_queue=event_q,
+    )
     final_state = initial_state.copy()
     graph = get_compiled_graph()
 
@@ -204,6 +216,8 @@ def get_answer(
     query: str,
     chat_history: list | None = None,
     enable_reranker: bool | None = None,
+    selected_sources: list[str] | None = None,
+    study_mode: str | None = None,
 ) -> dict | None:
     """Synchronous non-streaming entry point."""
     validation_error = validate_query(query)
@@ -220,7 +234,13 @@ def get_answer(
     total_start = time.time()
     run_id = uuid.uuid4()
     run_config = build_run_config(run_id=run_id, mode="sync", enable_reranker=enable_reranker)
-    initial_state = _build_initial_state(query, chat_history, enable_reranker)
+    initial_state = _build_initial_state(
+        query,
+        chat_history,
+        enable_reranker,
+        selected_sources=selected_sources,
+        study_mode=study_mode,
+    )
 
     try:
         final_state = get_compiled_graph().invoke(initial_state, config=run_config)

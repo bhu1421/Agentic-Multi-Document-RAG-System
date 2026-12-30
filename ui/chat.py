@@ -15,8 +15,7 @@ BADGE_MAP = {
 }
 
 _NODE_DISPLAY_NAMES = {
-    "contextualize": "Context",
-    "router": "Router",
+    "router": "Route",
     "retriever": "Retrieve+Rerank",
     "evaluate_retrieval": "Score",
     "rewrite_query": "Rewrite",
@@ -94,9 +93,27 @@ def _render_feedback_controls(msg: dict, msg_idx: int) -> None:
         st.caption("⚠️ Could not send feedback to LangSmith.")
 
 
-def _render_sources(docs: list) -> None:
+@st.cache_data(show_spinner=False, max_entries=24)
+def _render_pdf_page_png(file_path: str, page_index: int, mtime: float) -> bytes | None:
+    """Render a single PDF page to PNG bytes (cached by file path, page, and mtime)."""
+    del mtime  # Included solely to invalidate cache when a file is re-uploaded.
+    try:
+        import pymupdf
+
+        with pymupdf.open(file_path) as pdf_doc:
+            if not (0 <= page_index < len(pdf_doc)):
+                return None
+            pix = pdf_doc[page_index].get_pixmap(dpi=130)
+            return pix.tobytes("png")
+    except Exception as exc:
+        logger.warning("[Preview] Failed to render %s p.%d: %s", file_path, page_index + 1, exc)
+        return None
+
+
+def _render_sources(docs: list, msg_idx: int) -> None:
     if not docs:
         return
+    seen_previews: set[tuple[str, int]] = set()
     with st.expander(f"📋 Cited Passages ({len(docs)})"):
         for i, doc in enumerate(docs):
             src = os.path.basename(str(doc.metadata.get("source", "Unknown")))
@@ -105,6 +122,18 @@ def _render_sources(docs: list) -> None:
             section = f" · §{doc.metadata['section']}" if doc.metadata.get("section") else ""
             st.caption(f"**[{citation}]**{section}")
             st.text(doc.page_content[:350] + ("..." if len(doc.page_content) > 350 else ""))
+
+            if src.lower().endswith(".pdf") and isinstance(page, int) and (src, page) not in seen_previews:
+                file_path = os.path.join(config.UPLOAD_DIR, src)
+                if os.path.isfile(file_path):
+                    seen_previews.add((src, page))
+                    if st.toggle(f"👁️ Preview p.{page + 1}", key=f"prev_{msg_idx}_{src}_{page}"):
+                        png_bytes = _render_pdf_page_png(file_path, page, os.path.getmtime(file_path))
+                        if png_bytes:
+                            st.image(png_bytes, caption=citation, use_column_width=True)
+                        else:
+                            st.caption("⚠️ Could not render page preview.")
+
             if i < len(docs) - 1:
                 st.markdown("---")
 
@@ -157,7 +186,7 @@ def render_chat_interface() -> None:
                     _render_confidence_badge(msg.get("retrieval_confidence"), msg.get("source_type", ""))
                     if msg.get("timings"):
                         _render_latency(msg["timings"], msg.get("elapsed", 0))
-                    _render_sources(msg.get("context", []))
+                    _render_sources(msg.get("context", []), idx)
                     _render_feedback_controls(msg, idx)
 
     prompt = st.chat_input("Ask a question about your uploaded documents...")
@@ -175,6 +204,8 @@ def _handle_query(prompt: str) -> None:
 
     chat_history = st.session_state.messages[:-1]
     enable_reranker = st.session_state.get("enable_reranker", None)
+    selected_sources = st.session_state.get("selected_sources") or None
+    study_mode = st.session_state.get("study_mode", config.DEFAULT_STUDY_MODE)
 
     answer = ""
     meta = {}
@@ -189,6 +220,8 @@ def _handle_query(prompt: str) -> None:
                 query=prompt,
                 chat_history=chat_history,
                 enable_reranker=enable_reranker,
+                selected_sources=selected_sources,
+                study_mode=study_mode,
             ):
                 if event_type == "node":
                     status.update(label=NODE_LABELS.get(data, f"⚙️ {data}..."))
@@ -239,9 +272,9 @@ def _handle_query(prompt: str) -> None:
     _render_latency(timings, elapsed)
 
     docs = meta.get("docs", [])
-    _render_sources(docs)
-
     msg_idx = len(st.session_state.messages)
+    _render_sources(docs, msg_idx)
+
     assistant_msg = {
         "role": "assistant",
         "content": answer,

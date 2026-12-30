@@ -3,8 +3,8 @@
 A focused, trustworthy Retrieval-Augmented Generation (RAG) assistant for studying, querying, and verifying personal documents (PDF, TXT, Markdown, CSV), backed by **Pinecone Serverless** and **Groq**.
 
 Built around **three things that actually matter** for document Q&A:
-1. **History-aware retrieval** — follow-ups (*"What are his projects?"*) are rewritten into standalone search queries before routing/retrieval.
-2. **Inline page citations** — every claim cites `[filename, p.X]`, and missing facts are explicitly reported instead of guessed.
+1. **History-aware retrieval in 1 call** — combines follow-up rewriting and routing into a single structured LLM call (with 0-LLM deterministic filename matching and sidebar document filtering).
+2. **Inline page citations & visual preview** — every claim cites `[filename, p.X]`, with expandable cited PDF page previews rendered via `pymupdf` and study modes (`Q&A`, `Explain Simply`, `Quiz Me`, `Summary`).
 3. **Fast CPU reranking on by default** — uses `cross-encoder/ms-marco-MiniLM-L-6-v2` (~80 MB) for higher precision and calibrated relevance scores.
 
 ---
@@ -40,9 +40,7 @@ Streamlit UI (app.py, ui/)
    ├── Ingestion: ingest.py (load → chunk) → vectordb.py (Pinecone)
    │
    └── Chat (pipeline.py → graph.py, streamed live)
-         START → contextualize  (only when chat_history is non-empty)
-                      │
-                   router (query.py)
+         START → router (query.py: deterministic match + merged contextualize/route)
                 ┌─────┴─────┐
                 ▼           ▼
             retriever   generate_answer (general_knowledge)

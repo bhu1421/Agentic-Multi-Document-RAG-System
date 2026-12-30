@@ -123,7 +123,19 @@ def render_sidebar() -> None:
 
         st.markdown('<div class="custom-divider"></div>', unsafe_allow_html=True)
 
-        # ── Retrieval Settings ────────────────────────────────────────────────
+        # ── Study Mode & Retrieval ────────────────────────────────────────────
+        st.markdown("#### 🎓 Study Mode")
+        study_modes = list(config.STUDY_MODES.keys())
+        current_mode = st.session_state.get("study_mode", config.DEFAULT_STUDY_MODE)
+        if current_mode not in study_modes:
+            current_mode = config.DEFAULT_STUDY_MODE
+        st.session_state["study_mode"] = st.selectbox(
+            "Answer style",
+            options=study_modes,
+            index=study_modes.index(current_mode),
+            label_visibility="collapsed",
+        )
+
         st.markdown("#### ⚙️ Retrieval")
         enable_reranker = st.toggle(
             "Cross-Encoder Reranking",
@@ -142,12 +154,24 @@ def render_sidebar() -> None:
         if not is_pinecone_configured():
             st.caption("⚠️ `PINECONE_API_KEY` not set in `.env`.")
         elif has_indexed_data():
+            indexed_sources = get_indexed_sources()
             st.markdown(
                 '<span class="status-dot status-active"></span> **Documents indexed**',
                 unsafe_allow_html=True,
             )
+            prev_selected = st.session_state.get("selected_sources", [])
+            valid_selected = [s for s in prev_selected if s in indexed_sources]
+            selected = st.multiselect(
+                "Search scope (leave empty for all)",
+                options=indexed_sources,
+                default=valid_selected,
+                placeholder="All documents",
+            )
+            st.session_state["selected_sources"] = selected
+            if selected:
+                st.caption(f"🎯 Filtering to {len(selected)} document(s)")
+
             with st.expander("Manage Sources", expanded=False):
-                indexed_sources = get_indexed_sources()
                 if not indexed_sources:
                     st.info("Library is empty.")
                 for source in indexed_sources:
@@ -155,6 +179,9 @@ def render_sidebar() -> None:
                     col_name.caption(f"📄 {source}")
                     if col_del.button("❌", key=f"del_{source}", help="Delete this document"):
                         if delete_source(source):
+                            st.session_state["selected_sources"] = [
+                                s for s in st.session_state.get("selected_sources", []) if s != source
+                            ]
                             st.rerun()
         else:
             st.markdown(
