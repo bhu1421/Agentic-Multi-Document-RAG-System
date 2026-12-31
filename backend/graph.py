@@ -15,6 +15,7 @@ Flow:
 
 import functools
 import os
+import re
 import time
 from datetime import datetime
 from typing import Any, List, Optional, TypedDict
@@ -193,6 +194,13 @@ def _stream_chain(chain, inputs: dict, token_queue=None) -> str:
     return "".join(chunks)
 
 
+_SMALL_TALK_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|yo|sup|thanks|thank\s+you|thx|bye|goodbye|ok|okay|cool|great|nice|"
+    r"good\s+(?:morning|afternoon|evening|night)|how\s+are\s+you(?:\s+doing)?)\s*[!.?]*\s*$",
+    re.IGNORECASE,
+)
+
+
 def _format_web_context(docs: list[Document], max_chars: int = config.CONTEXT_MAX_CHARS) -> str:
     blocks = []
     total_len = 0
@@ -223,10 +231,15 @@ def answer_node(state: ChatState) -> dict:
     confidence = state.get("retrieval_confidence")
     too_weak = confidence is not None and confidence < config.RETRIEVAL_REFUSAL_THRESHOLD
     missing_from_docs = source_type != "general_knowledge" and (not docs or too_weak)
+    scoped_to_docs = bool(state.get("selected_sources"))
+    is_small_talk = bool(_SMALL_TALK_RE.match(query))
     allow_web = bool(state.get("enable_web_search")) and is_web_search_configured()
 
-    # Opt-in Tavily web fallback when enabled and missing from docs or routed to general knowledge.
-    if allow_web and (missing_from_docs or source_type == "general_knowledge"):
+    # Opt-in/default Tavily fallback — skip for small talk and when user explicitly scoped to specific docs.
+    should_search_web = allow_web and not scoped_to_docs and (
+        missing_from_docs or (source_type == "general_knowledge" and not is_small_talk)
+    )
+    if should_search_web:
         t_web = time.time()
         web_docs = search_web_tavily(state.get("search_query") or query)
         timings["web_search"] = round(time.time() - t_web, 2)
@@ -262,7 +275,10 @@ def answer_node(state: ChatState) -> dict:
 
     if missing_from_docs:
         msg = (
-            "I couldn't find relevant information for that in your uploaded documents. "
+            "I couldn't find relevant information for that in your selected document(s). "
+            "Clear the Search scope filter to search all docs or the web."
+            if scoped_to_docs
+            else "I couldn't find relevant information for that in your uploaded documents. "
             "Try uploading the source file or rephrasing your question."
         )
         if token_queue is not None:

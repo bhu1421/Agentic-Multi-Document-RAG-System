@@ -122,6 +122,40 @@ class TestPipelineAndObservability(unittest.TestCase):
         self.assertEqual(out["retrieved_docs"], web_docs)
         self.assertIn("https://example.com", out["answer"])
 
+    def test_answer_node_skips_web_search_for_small_talk_and_scoped_docs(self):
+        with patch.object(graph, "is_web_search_configured", return_value=True), \
+             patch.object(graph, "search_web_tavily") as mock_web, \
+             patch.object(graph.config, "get_llm", return_value=MagicMock()), \
+             patch.object(graph, "_stream_chain", return_value="Hello! How can I help?"):
+            greeting = graph.answer_node({
+                "query": "Hi!",
+                "chat_history": [],
+                "retrieved_docs": [],
+                "source_type": "general_knowledge",
+                "enable_web_search": True,
+                "selected_sources": [],
+                "timings": {},
+            })
+        mock_web.assert_not_called()
+        self.assertEqual(greeting["source_type"], "general_knowledge")
+
+        with patch.object(graph, "is_web_search_configured", return_value=True), \
+             patch.object(graph, "search_web_tavily") as mock_web, \
+             patch.object(graph.config, "get_llm") as mock_llm:
+            scoped = graph.answer_node({
+                "query": "What is Bitcoin's price?",
+                "chat_history": [],
+                "retrieved_docs": [],
+                "retrieval_confidence": 0.0,
+                "source_type": "targeted_search",
+                "enable_web_search": True,
+                "selected_sources": ["notes.pdf"],
+                "timings": {},
+            })
+        mock_web.assert_not_called()
+        mock_llm.assert_not_called()
+        self.assertIn("selected document(s)", scoped["answer"].lower())
+
     def test_stream_answer_emits_tokens_before_node_completes(self):
         node_finished = threading.Event()
         captured_config = {}
